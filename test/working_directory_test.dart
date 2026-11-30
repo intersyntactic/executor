@@ -85,6 +85,32 @@ void main() {
     expect(File('${away.path}/escaped').existsSync(), isFalse);
   });
 
+  test('the root itself swapped for a link out of the tree while the gate '
+      'decides is refused, and nothing runs', () async {
+    final away = Directory.systemTemp.createTempSync('cwd_away').absolute;
+    final moved = '${root.path}.moved';
+    addTearDown(() {
+      away.deleteSync(recursive: true);
+      Link(root.path).deleteSync();
+      Directory(moved).renameSync(root.path);
+    });
+    final swapping = Executor(
+      root: root,
+      consent: (_) async {
+        root.renameSync(moved);
+        Link(root.path).createSync(away.path);
+        return true;
+      },
+    );
+    final r = await swapping.run([
+      '/usr/bin/touch',
+      'escaped',
+    ], taps: ExecTaps.none);
+    expect(r.refused, isTrue, reason: r.stderr);
+    expect(r.stderr, contains('outside the working tree'));
+    expect(File('${away.path}/escaped').existsSync(), isFalse);
+  });
+
   test('a `..` out of the tree is refused', () async {
     final r = await ex.run(
       ['pwd'],

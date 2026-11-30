@@ -39,14 +39,21 @@
   before the consent gate is asked; one removed after that check is reported
   as missing too, from the failed exec.
 - The working directory is checked twice: by path before the consent gate,
-  and by the doorstop from inside the folder the command will run in,
-  before the exec. A folder swapped for a link out of the tree between the
-  two is refused, and nothing runs.
+  and by the doorstop from inside the folder the command will run in, just
+  before the exec, against the root as it was resolved before the gate. A
+  working folder, or the root itself, swapped for a link out of the tree
+  while a person decides is refused, and nothing runs. A folder moved while
+  the command runs is beyond any check made at its start.
 - What runs is the argv that was approved: it is copied before the consent
   gate, so a caller changing its list while a person decides changes
   nothing.
-- A script whose `#!` interpreter is missing says so (exit 126 from `run`,
-  as `/bin/sh` has it), not that there is no such file.
+- A program whose file is there but whose interpreter is not (its `#!`
+  line, a `#!` line ending in CR, or a binary's loader) says so, as the
+  doorstop's own exec found it (exit 126 from `run`, as `/bin/sh` has it),
+  not that there is no such file. A bare name stops at that file on PATH, as
+  the check before the gate does, rather than running a later one.
+- The folder gone between the start and the exec is reported as a missing
+  working directory, not a missing program.
 
 ## 0.3.0
 

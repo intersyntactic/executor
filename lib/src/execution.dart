@@ -287,25 +287,18 @@ final class _NoSuchProgram extends ExecNotStarted {
       : 'no program named $program is on the PATH';
 }
 
-/// [program] is there, but the interpreter its `#!` line names is not.
+/// [program] is there, but the interpreter it names (its `#!` line, or a
+/// binary's loader) is not. The doorstop's child says so, from the exec it
+/// made, so nothing here reads the file again to guess why.
 final class _NoInterpreter extends ExecNotStarted {
-  const _NoInterpreter(this.program, this.interpreter);
+  const _NoInterpreter(this.program);
 
   final String program;
-  final String interpreter;
 
   @override
-  String get why => '$program needs $interpreter, which is not there';
-}
-
-/// What an exec's ENOENT for [program] means: a script's interpreter
-/// missing, when the file itself is there; else no file.
-ExecNotStarted _missing(String program, String path, Directory cwd) {
-  final file = _findProgram(program, path, from: cwd.path);
-  final interpreter = file == null ? null : _interpreterOf(file);
-  return interpreter == null
-      ? _NoSuchProgram(program)
-      : _NoInterpreter(program, interpreter);
+  String get why =>
+      '$program is there, but the interpreter it names (its #! line, or a '
+      "binary's loader) is not";
 }
 
 /// The [ConsentGate] said no.
@@ -677,7 +670,19 @@ class Executor {
       case NoProcessGroup(:final reason):
         return _NoProcessGroup(reason);
     }
-    if (!isInsideTree(root, cwd.absolute.path)) {
+    // The root, resolved once and before the gate: the doorstop later judges
+    // the folder it holds against this, and a root resolved again after the
+    // gate would follow a root swapped while a person decided.
+    final String realRoot;
+    try {
+      realRoot = canonicaliseExisting(root.absolute.path);
+    } on FileSystemException {
+      return _OutsideTree(workingSubdir ?? '');
+    }
+    // By path, so a person is not asked to approve a command the doorstop
+    // would refuse; the doorstop's check, on the folder itself, is the one
+    // that decides.
+    if (!isInsideTree(Directory(realRoot), cwd.absolute.path)) {
       return _OutsideTree(workingSubdir ?? '');
     }
     // Asked before the gate, so nobody is asked to approve a program that
@@ -686,7 +691,7 @@ class Executor {
     // because a relative program is looked for from it.
     if (!cwd.existsSync()) return _NoSuchFolder(cwd.path);
     final path = childPath();
-    if (_findProgram(argv.first, path, from: cwd.path) == null) {
+    if (!_onPath(argv.first, path, from: cwd.path)) {
       return _NoSuchProgram(argv.first);
     }
 
@@ -709,16 +714,6 @@ class Executor {
     final Process proc;
     final DoorstopLink link;
     final int pid;
-    // The check above read a path, and the folder at that path can be
-    // swapped before the command starts. So the doorstop checks again, from
-    // inside the folder it actually holds, against the root with its
-    // symlinks resolved, as that check resolved it.
-    final String realRoot;
-    try {
-      realRoot = canonicaliseExisting(root.absolute.path);
-    } on FileSystemException {
-      return _OutsideTree(workingSubdir ?? '');
-    }
     switch (await _startUnder(doorstop, realRoot, argv, cwd, path)) {
       case _NotLaunched(:final why):
         return why;
@@ -1005,13 +1000,21 @@ class Executor {
         _letGoOf(proc);
         return _NotLaunched(
           errno == _enoent
-              ? _missing(argv.first, path, cwd)
+              ? _NoSuchProgram(argv.first)
               : _CouldNotStart('${_errnoText(errno)}: ${argv.first}'),
         );
       case DoorstopOutsideRoot():
         link.release();
         _letGoOf(proc);
         return _NotLaunched(_OutsideTree(cwd.path));
+      case DoorstopNoFolder():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(_NoSuchFolder(cwd.path));
+      case DoorstopNoInterpreter():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(_NoInterpreter(argv.first));
       case DoorstopExecRan():
         return _Launched(proc: proc, link: link, pid: started.pid);
     }
@@ -1258,35 +1261,16 @@ String _pwd(Directory dir) {
   return p.length > 1 && p.endsWith('/') ? p.substring(0, p.length - 1) : p;
 }
 
-/// The file [executable] names, or null for none: itself when it has a `/`,
-/// else the first in [path]'s directories. A relative name or directory is
-/// read from [from], the directory the command starts in, as the exec that
-/// starts it reads one. An empty entry is the
-/// current folder, as POSIX has it and as the doorstop's own search reads it.
-File? _findProgram(String executable, String path, {required String from}) {
+/// Whether [executable] names a file: itself when it has a `/`, else in one
+/// of [path]'s directories. A relative name or directory is read from
+/// [from], the directory the command starts in, as the exec that starts it
+/// reads one. An empty entry is the current folder, as POSIX has it and as
+/// the doorstop's own search reads it.
+bool _onPath(String executable, String path, {required String from}) {
   String at(String p) => p.startsWith('/') ? p : '$from/$p';
-  final candidates = executable.contains('/')
-      ? [File(at(executable))]
-      : path
-            .split(':')
-            .map((d) => File('${at(d.isEmpty ? '.' : d)}/$executable'));
-  return candidates.where((f) => f.existsSync()).firstOrNull;
-}
-
-/// The interpreter [script]'s `#!` line names, or null when it has none or
-/// cannot be read.
-String? _interpreterOf(File script) {
-  try {
-    final raf = script.openSync();
-    try {
-      final head = String.fromCharCodes(raf.readSync(256));
-      if (!head.startsWith('#!')) return null;
-      final line = head.substring(2).split('\n').first.trim();
-      return line.isEmpty ? null : line.split(RegExp(r'\s')).first;
-    } finally {
-      raf.closeSync();
-    }
-  } on FileSystemException {
-    return null;
-  }
+  if (executable.contains('/')) return File(at(executable)).existsSync();
+  return path
+      .split(':')
+      .map((d) => d.isEmpty ? '.' : d)
+      .any((d) => File('${at(d)}/$executable').existsSync());
 }

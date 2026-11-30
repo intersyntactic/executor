@@ -16,8 +16,10 @@
 // any exited or signalled line.
 //   doorstop -> host:
 //     started <pid> subreaper <0|1>
-//     running | execfailed <errno> | outside        (the exec, either way;
-//                                                   outside: not in <root>)
+//     running | execfailed <errno> | outside | no-folder | no-interpreter
+//                 (the exec, either way. outside: the folder is not in <root>;
+//                 no-folder: it is gone; no-interpreter: the program is there,
+//                 the interpreter it names is not)
 //     exited <code> | signalled <signal>
 //     none-seen | incomplete <n> | unknown         (answers kill)
 //     leftovers group <n> adopted <n|-1> | leftovers unknown
@@ -63,9 +65,12 @@
 static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU};
 #define N_HOST_SIGNALS (sizeof kHostSignals / sizeof kHostSignals[0])
 
-// Sent on the exec-error pipe in place of an errno, which is never negative:
-// the folder the command is in is not inside the root.
-static const int kOutside = -1;
+// Sent on the exec-error pipe in place of an errno, which is never negative.
+// kOutside: the folder the command is in is not inside the root, or where it
+// is could not be told. kNoFolder: that folder is no longer anywhere (gone
+// since the start). kNoInterpreter: the program's file is there, but the
+// interpreter it names (its #! line, or a binary's loader) is not.
+static const int kOutside = -1, kNoFolder = -2, kNoInterpreter = -3;
 
 // Whether path is root or below it; both absolute, neither with symlinks.
 static int inside(const char *path, const char *root) {
@@ -417,11 +422,16 @@ extern char **environ;
 // execve of argv[0], looked for on PATH as a shell does when it has no `/`,
 // but with no shell behind it: execvp runs a file with no #! line through
 // /bin/sh (ENOEXEC), and argv here is argv, never a shell. Returns only on
-// failure, with errno: EACCES if any candidate was found but refused, else
-// the last error.
-static void exec_on_path(char **args) {
+// failure: 1 when a file that is there failed with ENOENT, so what is missing
+// is the interpreter it names, and the search stops at it as the host's own
+// search does; else 0, with errno EACCES if any candidate was found but
+// refused, else the last error.
+static int exec_on_path(char **args) {
   const char *name = args[0];
-  if (strchr(name, '/')) { execve(name, args, environ); return; }
+  if (strchr(name, '/')) {
+    execve(name, args, environ);
+    return errno == ENOENT && access(name, F_OK) == 0;
+  }
   const char *path = getenv("PATH");
   if (!path) path = "/usr/bin:/bin";
   size_t nlen = strlen(name);
@@ -440,6 +450,7 @@ static void exec_on_path(char **args) {
       memcpy(full + dlen + 1, name, nlen + 1);
     }
     execve(full, args, environ);
+    if (errno == ENOENT && access(full, F_OK) == 0) return 1;
     if (errno == EACCES) denied = 1;
     else if (errno != ENOENT && errno != ENOTDIR) { last = errno; break; }
   next:
@@ -447,6 +458,7 @@ static void exec_on_path(char **args) {
     p = end + 1;
   }
   errno = denied ? EACCES : last;
+  return 0;
 }
 
 static void start_custody(struct Killing *k, int subtree) {
@@ -517,14 +529,20 @@ int main(int argc, char **argv) {
     sigaction(SIGPIPE, &dfl, NULL);
     sigaction(SIGCHLD, &dfl, NULL);
     if (setsid() < 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
-    // The folder the command will run in, as the folder this process holds:
-    // the path the host checked could have been swapped for a symlink since,
-    // but nothing can change which folder is already held.
+    // Where the folder this process holds is now, judged against the root as
+    // the host resolved it before the consent gate: the path the host checked
+    // can have been swapped for a symlink since, so the path is not asked
+    // again. A folder moved while the command runs is beyond any check made
+    // at its start; this one closes the gap between the host's check and the
+    // exec, up to the few instructions from here to execve.
     char here[PATH_MAX];
-    if (!getcwd(here, sizeof here)) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
+    if (!getcwd(here, sizeof here)) {
+      const int *why = errno == ENOENT ? &kNoFolder : &kOutside;
+      (void)!write(ep[1], why, sizeof *why);
+      _exit(126);
+    }
     if (!inside(here, argv[2])) { (void)!write(ep[1], &kOutside, sizeof kOutside); _exit(126); }
-    exec_on_path(argv + 3);
-    int e = errno;
+    int e = exec_on_path(argv + 3) ? kNoInterpreter : errno;
     (void)!write(ep[1], &e, sizeof e);
     _exit(e == ENOENT ? 127 : 126);
   }
@@ -558,6 +576,8 @@ int main(int argc, char **argv) {
       int e;
       ssize_t got = read(ep[0], &e, sizeof e);
       if (got == (ssize_t)sizeof e && e == kOutside) say("outside\n", 0, 0);
+      else if (got == (ssize_t)sizeof e && e == kNoFolder) say("no-folder\n", 0, 0);
+      else if (got == (ssize_t)sizeof e && e == kNoInterpreter) say("no-interpreter\n", 0, 0);
       else if (got == (ssize_t)sizeof e) say("execfailed %ld\n", e, 0);
       else if (got == 0) say("running\n", 0, 0);  // EOF: the exec closed it
       if (got >= 0 || errno != EAGAIN) { close(ep[0]); ep_open = 0; }

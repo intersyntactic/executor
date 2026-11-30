@@ -11,7 +11,7 @@ import 'dart:io';
 
 import 'package:is_executor/is_executor.dart';
 import 'package:is_executor/src/doorstop.dart'
-    show DoorstopSays, installDoorstopIn;
+    show DoorstopLeftovers, DoorstopSays, installDoorstopIn;
 import 'package:test/test.dart';
 
 import 'support/run_reporting_lines.dart';
@@ -116,9 +116,47 @@ void main() {
         './orphan',
       ], taps: ExecTaps.none).result;
       expect(start, isA<ExecNotStarted>());
-      expect((start as ExecNotStarted).why, contains('/no/such/interpreter'));
+      final why = (start as ExecNotStarted).why;
+      expect(why, contains('is there, but the interpreter'));
+      expect(why, isNot(contains('no file')));
+      final r = await executor().run(['./orphan'], taps: ExecTaps.none);
+      expect(r.exitCode, 126);
     },
   );
+
+  test('a #! line ending in CR names an interpreter with the CR', () async {
+    // The kernel looks for "/bin/sh\r", which is not there; /bin/sh is.
+    final script = File('${tree.path}/crlf')
+      ..writeAsStringSync('#!/bin/sh\r\necho ran\r\n');
+    expect(Process.runSync('chmod', ['+x', script.path]).exitCode, 0);
+    final start = await executor().start([
+      './crlf',
+    ], taps: ExecTaps.none).result;
+    expect(
+      (start as ExecNotStarted).why,
+      contains('is there, but the interpreter'),
+    );
+  });
+
+  test('a bare name stops at the first file on PATH, as the check found '
+      'it, even when its interpreter is missing', () async {
+    final first = Directory('${tree.path}/first')..createSync();
+    final second = Directory('${tree.path}/second')..createSync();
+    for (final (dir, body) in [
+      (first, '#!/no/such/interpreter\necho first\n'),
+      (second, '#!/bin/sh\necho second\n'),
+    ]) {
+      final f = File('${dir.path}/tool')..writeAsStringSync(body);
+      expect(Process.runSync('chmod', ['+x', f.path]).exitCode, 0);
+    }
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.stdout, isNot(contains('second')));
+    expect(r.exitCode, 126, reason: r.stderr);
+  });
 
   test('a kill says what it left: nothing, as far as could be seen', () async {
     final running = executor().start([
@@ -273,6 +311,8 @@ void main() {
       expect(DoorstopSays.parse('running'), isNotNull);
       expect(DoorstopSays.parse('execfailed 2'), isNotNull);
       expect(DoorstopSays.parse('outside'), isNotNull);
+      expect(DoorstopSays.parse('no-folder'), isNotNull);
+      expect(DoorstopSays.parse('no-interpreter'), isNotNull);
       expect(DoorstopSays.parse('exited 0'), isNotNull);
       expect(DoorstopSays.parse('signalled 9'), isNotNull);
       expect(DoorstopSays.parse('none-seen'), isNotNull);
@@ -280,6 +320,14 @@ void main() {
       expect(DoorstopSays.parse('unknown'), isNotNull);
       expect(DoorstopSays.parse('leftovers group 1 adopted -1'), isNotNull);
       expect(DoorstopSays.parse('leftovers unknown'), isNotNull);
+    });
+
+    test('a negative group count is an answer: not seen', () {
+      // Unread, it would leave the leftovers question waiting out killWait.
+      expect(
+        DoorstopSays.parse('leftovers group -1 adopted 0'),
+        isA<DoorstopLeftovers>().having((l) => l.leftovers, 'leftovers', null),
+      );
     });
 
     test('anything else is not', () {
@@ -290,7 +338,6 @@ void main() {
         'exited',
         'exited 1 2',
         'leftovers group 1',
-        'leftovers group -1 adopted 0',
         'Started 12 subreaper 1',
       ]) {
         expect(DoorstopSays.parse(line), isNull, reason: line);
