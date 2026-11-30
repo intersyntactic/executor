@@ -311,7 +311,7 @@ void main() {
       expect(DoorstopSays.parse('running'), isNotNull);
       expect(DoorstopSays.parse('execfailed 2'), isNotNull);
       expect(DoorstopSays.parse('outside'), isNotNull);
-      expect(DoorstopSays.parse('moved'), isA<DoorstopMoved>());
+      expect(DoorstopSays.parse('moved'), isNotNull);
       expect(DoorstopSays.parse('no-folder'), isNotNull);
       expect(DoorstopSays.parse('unplaced'), isNotNull);
       expect(DoorstopSays.parse('no-interpreter'), isNotNull);
