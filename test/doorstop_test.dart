@@ -158,6 +158,28 @@ void main() {
     expect(r.exitCode, 126, reason: r.stderr);
   });
 
+  test('a bare name stops at the first file on PATH when its #! line runs '
+      'through a file, not a folder', () async {
+    final first = Directory('${tree.path}/first')..createSync();
+    final second = Directory('${tree.path}/second')..createSync();
+    // /etc/hosts is a file, so the kernel answers ENOTDIR, not ENOENT.
+    for (final (dir, body) in [
+      (first, '#!/etc/hosts/python\necho first\n'),
+      (second, '#!/bin/sh\necho second\n'),
+    ]) {
+      final f = File('${dir.path}/tool')..writeAsStringSync(body);
+      expect(Process.runSync('chmod', ['+x', f.path]).exitCode, 0);
+    }
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.stdout, isNot(contains('second')));
+    expect(r.exitCode, 126, reason: r.stderr);
+    expect(r.stderr, contains('is there, but the interpreter'));
+  });
+
   test('a kill says what it left: nothing, as far as could be seen', () async {
     final running = executor().start([
       '/bin/sh',

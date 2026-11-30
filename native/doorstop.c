@@ -428,37 +428,37 @@ static int kill_tick(pid_t c, struct Killing *k) {
 
 extern char **environ;
 
-// execve of argv[0], looked for on PATH as a shell does when it has no `/`,
-// but with no shell behind it: execvp runs a file with no #! line through
-// /bin/sh (ENOEXEC), and argv here is argv, never a shell. Returns only on
-// failure: 1 when a file that is there failed with ENOENT, so what is missing
-// is the interpreter it names, and the search stops at it rather than run a
-// later program of the same name, as bash does ("bad interpreter"); else 0,
-// with errno EACCES if any candidate was found but refused (skipped, as
-// execvp and bash skip a file they may not run), else the last error.
 // Where the folder this process holds is now: 0 when it is at exactly
 // folder, the path the consent gate was shown, else the sentinel saying why
 // not. The path can have been swapped for a symlink since the gate, or the
 // folder moved, so the path is not asked again: the folder itself says where
-// it is. A getcwd that fails says only that the path could not be read; the
-// folder itself, held, says whether it was removed (no links left).
+// it is. getcwd fails with ENOENT for a folder that has been removed; any
+// other failure says only that where it is could not be read. (A removed
+// folder's link count is not 0 on every filesystem: APFS keeps 2.)
 static int misplaced(const char *root, const char *folder) {
   char here[PATH_MAX];
-  if (!getcwd(here, sizeof here)) {
-    struct stat held;
-    return stat(".", &held) == 0 && held.st_nlink == 0 ? kNoFolder : kUnplaced;
-  }
+  if (!getcwd(here, sizeof here)) return errno == ENOENT ? kNoFolder : kUnplaced;
   if (!inside(here, root)) return kOutside;
   if (strcmp(here, folder) != 0) return kMoved;
   return 0;
 }
 
-// Execs args (a bare name searched on PATH, as execvp does), each attempt
-// made only while the folder is at exactly folder. Returns only on failure:
-// kNoInterpreter, a sentinel from misplaced, or execve's errno. The check is
-// made before every attempt, not once before the search, because a failed
-// attempt on a slow mount (automount, NFS, FUSE) can stall, and a rename
-// during that stall would otherwise go unseen.
+// execve of args[0], looked for on PATH as a shell does when it has no `/`,
+// but with no shell behind it: execvp runs a file with no #! line through
+// /bin/sh (ENOEXEC), and argv here is argv, never a shell. Each attempt is
+// made only while the folder is at exactly folder: the check runs before
+// every attempt, not once before the search, because a failed attempt on a
+// slow mount (automount, NFS, FUSE) can stall, and a rename during that stall
+// would otherwise go unseen.
+// Returns only on failure: a sentinel from misplaced; kNoInterpreter when a
+// file that is there failed with ENOENT or ENOTDIR, so what is missing is the
+// interpreter it names (or a folder on its path), and the search stops at it
+// rather than run a later program of the same name, as bash does ("bad
+// interpreter"); EACCES if any candidate was found but refused (skipped, as
+// execvp and bash skip a file they may not run); else the last error. An
+// interpreter that is there but may not be run also fails with EACCES, which
+// cannot be told from a candidate that may not be run without reading the
+// file, so that search goes on, as execvp's does.
 static int exec_on_path(char **args, const char *root, const char *folder) {
   const char *name = args[0];
   int why;
@@ -466,7 +466,7 @@ static int exec_on_path(char **args, const char *root, const char *folder) {
     if ((why = misplaced(root, folder))) return why;
     execve(name, args, environ);
     int err = errno;
-    if (err == ENOENT && access(name, F_OK) == 0) return kNoInterpreter;
+    if ((err == ENOENT || err == ENOTDIR) && access(name, F_OK) == 0) return kNoInterpreter;
     return err;
   }
   const char *path = getenv("PATH");
@@ -490,7 +490,7 @@ static int exec_on_path(char **args, const char *root, const char *folder) {
     execve(full, args, environ);
     // access() sets errno too: what decides is what execve said.
     int err = errno;
-    if (err == ENOENT && access(full, F_OK) == 0) return kNoInterpreter;
+    if ((err == ENOENT || err == ENOTDIR) && access(full, F_OK) == 0) return kNoInterpreter;
     if (err == EACCES) denied = 1;
     else if (err != ENOENT && err != ENOTDIR) { last = err; break; }
   next:
