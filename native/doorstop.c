@@ -1,7 +1,10 @@
 // doorstop: the parent of a command is_executor runs.
 //
-//   doorstop <socket> <command> [args...]    run the command for the host
-//   doorstop --probe                         exit 0, printing `subreaper <0|1>`
+//   doorstop <socket> <root> <command> [args...]
+//                                 run the command for the host, refusing it
+//                                 unless the folder it starts in is <root>
+//                                 (a path with no symlinks) or inside it
+//   doorstop --probe              exit 0, printing `subreaper <0|1>`
 //
 // The doorstop holds the command unreaped after it exits, so the command's
 // pid and process group cannot be reused, and it is the only process that
@@ -13,7 +16,8 @@
 // any exited or signalled line.
 //   doorstop -> host:
 //     started <pid> subreaper <0|1>
-//     running | execfailed <errno>                  (the exec, either way)
+//     running | execfailed <errno> | outside        (the exec, either way;
+//                                                   outside: not in <root>)
 //     exited <code> | signalled <signal>
 //     none-seen | incomplete <n> | unknown         (answers kill)
 //     leftovers group <n> adopted <n|-1> | leftovers unknown
@@ -33,6 +37,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -57,6 +62,18 @@
 // EOF; the command gets the defaults back before exec.
 static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU};
 #define N_HOST_SIGNALS (sizeof kHostSignals / sizeof kHostSignals[0])
+
+// Sent on the exec-error pipe in place of an errno, which is never negative:
+// the folder the command is in is not inside the root.
+static const int kOutside = -1;
+
+// Whether path is root or below it; both absolute, neither with symlinks.
+static int inside(const char *path, const char *root) {
+  size_t n = strlen(root);
+  while (n > 1 && root[n - 1] == '/') n--;
+  if (n == 1 && root[0] == '/') return 1;
+  return strncmp(path, root, n) == 0 && (path[n] == 0 || path[n] == '/');
+}
 
 enum {
   kRoundMs = 10,          // between kill rounds while the host waits
@@ -235,8 +252,9 @@ static struct Census census(pid_t c, int kill_adopted) {
   struct Census k = {0, 0, 0, 0, 0, 0};
   int self = c_live(c);
   if (self < 0) { k.failed = 1; return k; }
-  k.self = self;
+  // self is what count found, not what c_live saw: c can die between them.
   if (self && count(c, &k.group, &k.unkillable) < 0) { k.failed = 1; return k; }
+  k.self = k.group + k.unkillable;
   DIR *d = opendir("/proc");
   if (!d) { k.failed = 1; return k; }
   struct dirent *e;
@@ -303,8 +321,9 @@ static struct Census census(pid_t c, int kill_adopted) {
   struct Census k = {0, 0, 0, 0, 0, 0};
   int self = c_live(c);
   if (self < 0) { k.failed = 1; return k; }
-  k.self = self;
+  // self is what count found, not what c_live saw: c can die between them.
   if (self && count(c, &k.group, &k.unkillable) < 0) { k.failed = 1; return k; }
+  k.self = k.group + k.unkillable;
   int cap = 256, n = 0;
   pid_t *pids = NULL;
   for (;;) {
@@ -447,7 +466,7 @@ int main(int argc, char **argv) {
     printf("subreaper %d\n", set_subreaper());
     return 0;
   }
-  if (argc < 3) { fprintf(stderr, "usage: doorstop <socket> <command> [args...] | --probe\n"); return 125; }
+  if (argc < 4) { fprintf(stderr, "usage: doorstop <socket> <root> <command> [args...] | --probe\n"); return 125; }
   close_from(3);  // whatever the host left open beyond stdio is not ours to hold
   s = socket(AF_UNIX, SOCK_STREAM, 0);
   struct sockaddr_un a;
@@ -498,7 +517,13 @@ int main(int argc, char **argv) {
     sigaction(SIGPIPE, &dfl, NULL);
     sigaction(SIGCHLD, &dfl, NULL);
     if (setsid() < 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
-    exec_on_path(argv + 2);
+    // The folder the command will run in, as the folder this process holds:
+    // the path the host checked could have been swapped for a symlink since,
+    // but nothing can change which folder is already held.
+    char here[PATH_MAX];
+    if (!getcwd(here, sizeof here)) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
+    if (!inside(here, argv[2])) { (void)!write(ep[1], &kOutside, sizeof kOutside); _exit(126); }
+    exec_on_path(argv + 3);
     int e = errno;
     (void)!write(ep[1], &e, sizeof e);
     _exit(e == ENOENT ? 127 : 126);
@@ -532,7 +557,8 @@ int main(int argc, char **argv) {
     if (r > 0 && ep_open && p[2].revents) {
       int e;
       ssize_t got = read(ep[0], &e, sizeof e);
-      if (got == (ssize_t)sizeof e) say("execfailed %ld\n", e, 0);
+      if (got == (ssize_t)sizeof e && e == kOutside) say("outside\n", 0, 0);
+      else if (got == (ssize_t)sizeof e) say("execfailed %ld\n", e, 0);
       else if (got == 0) say("running\n", 0, 0);  // EOF: the exec closed it
       if (got >= 0 || errno != EAGAIN) { close(ep[0]); ep_open = 0; }
     }
@@ -595,9 +621,12 @@ int main(int argc, char **argv) {
   }
   // Reap only a command that has ended: one still running here (custody gave
   // up on it, or could not see) must not hold the doorstop in a wait for
-  // ever. It is left to its new parent, and the doorstop says so by 125.
+  // ever. The doorstop says so by 125. On Linux the doorstop's exit kills it
+  // (PDEATHSIG), unless it changed credentials; on macOS it lives on,
+  // orphaned to launchd.
   if (c_live(c) != 0) return 125;
-  int st;
-  while (waitpid(c, &st, 0) < 0 && errno == EINTR) {}
+  int st, r;
+  while ((r = waitpid(c, &st, 0)) < 0 && errno == EINTR) {}
+  if (r != c) return 125;
   return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }

@@ -106,6 +106,20 @@ void main() {
     expect(File('${tree.path}/marker').existsSync(), isFalse);
   });
 
+  test(
+    'a script whose interpreter is missing says so, not "no file"',
+    () async {
+      final script = File('${tree.path}/orphan')
+        ..writeAsStringSync('#!/no/such/interpreter\necho ran\n');
+      expect(Process.runSync('chmod', ['+x', script.path]).exitCode, 0);
+      final start = await executor().start([
+        './orphan',
+      ], taps: ExecTaps.none).result;
+      expect(start, isA<ExecNotStarted>());
+      expect((start as ExecNotStarted).why, contains('/no/such/interpreter'));
+    },
+  );
+
   test('a kill says what it left: nothing, as far as could be seen', () async {
     final running = executor().start([
       '/bin/sh',
@@ -219,6 +233,15 @@ void main() {
       expect(c, isA<NoProcessGroup>());
     });
 
+    test('a refused install leaves no folder behind', () async {
+      // Another OS's build is written and chmodded, then fails to run.
+      final foreign = Platform.isMacOS ? Abi.linuxX64 : Abi.macosArm64;
+      for (var i = 0; i < 3; i++) {
+        expect(await installDoorstopIn(tree, foreign), isA<NoProcessGroup>());
+      }
+      expect(tree.listSync(), isEmpty);
+    });
+
     test(
       'each install is a folder of its own, 0700, nobody else can write',
       () async {
@@ -249,6 +272,7 @@ void main() {
       expect(DoorstopSays.parse('started 12 subreaper 1'), isNotNull);
       expect(DoorstopSays.parse('running'), isNotNull);
       expect(DoorstopSays.parse('execfailed 2'), isNotNull);
+      expect(DoorstopSays.parse('outside'), isNotNull);
       expect(DoorstopSays.parse('exited 0'), isNotNull);
       expect(DoorstopSays.parse('signalled 9'), isNotNull);
       expect(DoorstopSays.parse('none-seen'), isNotNull);
@@ -266,6 +290,7 @@ void main() {
         'exited',
         'exited 1 2',
         'leftovers group 1',
+        'leftovers group -1 adopted 0',
         'Started 12 subreaper 1',
       ]) {
         expect(DoorstopSays.parse(line), isNull, reason: line);

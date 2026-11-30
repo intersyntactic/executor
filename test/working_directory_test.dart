@@ -61,6 +61,30 @@ void main() {
     expect(r.stderr, contains('outside the working tree'));
   });
 
+  test('a folder swapped for a link out of the tree after the check is '
+      'refused, and nothing runs', () async {
+    final away = Directory.systemTemp.createTempSync('cwd_away').absolute;
+    addTearDown(() => away.deleteSync(recursive: true));
+    // The gate runs after the check and before the start: the gap a swap
+    // would use, opened on purpose.
+    final swapping = Executor(
+      root: root,
+      consent: (_) async {
+        Directory('${root.path}/sub').deleteSync();
+        Link('${root.path}/sub').createSync(away.path);
+        return true;
+      },
+    );
+    final r = await swapping.run(
+      ['/usr/bin/touch', 'escaped'],
+      workingSubdir: 'sub',
+      taps: ExecTaps.none,
+    );
+    expect(r.refused, isTrue, reason: r.stderr);
+    expect(r.stderr, contains('outside the working tree'));
+    expect(File('${away.path}/escaped').existsSync(), isFalse);
+  });
+
   test('a `..` out of the tree is refused', () async {
     final r = await ex.run(
       ['pwd'],

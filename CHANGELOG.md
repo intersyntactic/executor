@@ -38,6 +38,15 @@
   are removed; `ExecTimer.answer` is new. A missing program is still refused
   before the consent gate is asked; one removed after that check is reported
   as missing too, from the failed exec.
+- The working directory is checked twice: by path before the consent gate,
+  and by the doorstop from inside the folder the command will run in,
+  before the exec. A folder swapped for a link out of the tree between the
+  two is refused, and nothing runs.
+- What runs is the argv that was approved: it is copied before the consent
+  gate, so a caller changing its list while a person decides changes
+  nothing.
+- A script whose `#!` interpreter is missing says so (exit 126 from `run`,
+  as `/bin/sh` has it), not that there is no such file.
 
 ## 0.3.0
 

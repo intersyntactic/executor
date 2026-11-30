@@ -73,10 +73,28 @@ Future<ProcessContainment> installDoorstopIn(Directory root, Abi abi) async {
   }
   final build = doorstopBuilds[abi];
   if (build == null) return NoProcessGroup('no doorstop is built for $abi');
+  final Directory folder;
   try {
-    final folder = await root.createTemp('is_executor_');
+    folder = await root.createTemp('is_executor_');
+  } on FileSystemException catch (e) {
+    return NoProcessGroup('could not install the doorstop: ${e.message}');
+  }
+  final c = await _installInto(folder, build.base64);
+  // A refusal is not kept, so each one would otherwise leave a folder.
+  if (c is NoProcessGroup) {
+    try {
+      await folder.delete(recursive: true);
+    } on FileSystemException {
+      // Left for the OS's temp cleaner: the refusal is the answer.
+    }
+  }
+  return c;
+}
+
+Future<ProcessContainment> _installInto(Directory folder, String bytes) async {
+  try {
     final file = File('${folder.path}/doorstop');
-    await file.writeAsBytes(base64.decode(build.base64), flush: true);
+    await file.writeAsBytes(base64.decode(bytes), flush: true);
     // By its full path: an app opened from Finder can have no /bin on PATH.
     final chmod = await Process.run('/bin/chmod', ['755', file.path]);
     if (chmod.exitCode != 0) {
@@ -116,6 +134,7 @@ sealed class DoorstopSays {
     },
     ['running'] => const DoorstopExecRan(),
     ['execfailed', final e] => _withInt(e, DoorstopExecFailed.new),
+    ['outside'] => const DoorstopOutsideRoot(),
     ['exited', final c] => _withInt(c, (c) => DoorstopEnded(Exited(c))),
     ['signalled', final s] => _withInt(s, (s) => DoorstopEnded(Signalled(s))),
     ['none-seen'] => const DoorstopKillAnswer(NoneSeen()),
@@ -129,7 +148,7 @@ sealed class DoorstopSays {
       int.tryParse(g),
       int.tryParse(a),
     )) {
-      (final g?, final a?) => DoorstopLeftovers(
+      (final g?, final a?) when g >= 0 => DoorstopLeftovers(
         Leftovers(inGroup: g, adopted: a < 0 ? null : a),
       ),
       _ => null,
@@ -152,7 +171,8 @@ final class DoorstopStarted extends DoorstopSays {
   final bool subreaper;
 }
 
-/// How the exec went: [DoorstopExecRan] or [DoorstopExecFailed].
+/// How the exec went: [DoorstopExecRan], [DoorstopExecFailed] or
+/// [DoorstopOutsideRoot].
 sealed class DoorstopExec extends DoorstopSays {
   const DoorstopExec();
 }
@@ -167,6 +187,12 @@ final class DoorstopExecFailed extends DoorstopExec {
   const DoorstopExecFailed(this.errno);
 
   final int errno;
+}
+
+/// Not run: the folder the command was in, as the folder itself and not
+/// the path to it, was not inside the root.
+final class DoorstopOutsideRoot extends DoorstopExec {
+  const DoorstopOutsideRoot();
 }
 
 /// The command ended, [how]. Read without reaping it.
