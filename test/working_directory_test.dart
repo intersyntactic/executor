@@ -156,6 +156,26 @@ void main() {
     expect(File('${root.path}/elsewhere/moved').existsSync(), isFalse);
   });
 
+  test('a folder moved while the gate decides is refused when the program '
+      'is a bare name found on PATH too', () async {
+    final swapping = Executor(
+      root: root,
+      consent: (_) async {
+        Directory('${root.path}/sub').renameSync('${root.path}/elsewhere');
+        Link('${root.path}/sub').createSync('${root.path}/elsewhere');
+        return true;
+      },
+    );
+    final r = await swapping.run(
+      ['touch', 'moved'],
+      workingSubdir: 'sub',
+      taps: ExecTaps.none,
+    );
+    expect(r.refused, isTrue, reason: r.stderr);
+    expect(r.stderr, contains('no longer at'));
+    expect(File('${root.path}/elsewhere/moved').existsSync(), isFalse);
+  });
+
   test('a different folder put at exactly the approved path while the gate '
       'decides is run: a path is what the gate approves', () async {
     Directory('${root.path}/other').createSync();

@@ -436,14 +436,38 @@ extern char **environ;
 // later program of the same name, as bash does ("bad interpreter"); else 0,
 // with errno EACCES if any candidate was found but refused (skipped, as
 // execvp and bash skip a file they may not run), else the last error.
-static int exec_on_path(char **args) {
+// Where the folder this process holds is now: 0 when it is at exactly
+// folder, the path the consent gate was shown, else the sentinel saying why
+// not. The path can have been swapped for a symlink since the gate, or the
+// folder moved, so the path is not asked again: the folder itself says where
+// it is. A getcwd that fails says only that the path could not be read; the
+// folder itself, held, says whether it was removed (no links left).
+static int misplaced(const char *root, const char *folder) {
+  char here[PATH_MAX];
+  if (!getcwd(here, sizeof here)) {
+    struct stat held;
+    return stat(".", &held) == 0 && held.st_nlink == 0 ? kNoFolder : kUnplaced;
+  }
+  if (!inside(here, root)) return kOutside;
+  if (strcmp(here, folder) != 0) return kMoved;
+  return 0;
+}
+
+// Execs args (a bare name searched on PATH, as execvp does), each attempt
+// made only while the folder is at exactly folder. Returns only on failure:
+// kNoInterpreter, a sentinel from misplaced, or execve's errno. The check is
+// made before every attempt, not once before the search, because a failed
+// attempt on a slow mount (automount, NFS, FUSE) can stall, and a rename
+// during that stall would otherwise go unseen.
+static int exec_on_path(char **args, const char *root, const char *folder) {
   const char *name = args[0];
+  int why;
   if (strchr(name, '/')) {
+    if ((why = misplaced(root, folder))) return why;
     execve(name, args, environ);
     int err = errno;
-    if (err == ENOENT && access(name, F_OK) == 0) return 1;
-    errno = err;
-    return 0;
+    if (err == ENOENT && access(name, F_OK) == 0) return kNoInterpreter;
+    return err;
   }
   const char *path = getenv("PATH");
   if (!path) path = "/usr/bin:/bin";
@@ -462,18 +486,18 @@ static int exec_on_path(char **args) {
       full[dlen] = '/';
       memcpy(full + dlen + 1, name, nlen + 1);
     }
+    if ((why = misplaced(root, folder))) return why;
     execve(full, args, environ);
     // access() sets errno too: what decides is what execve said.
     int err = errno;
-    if (err == ENOENT && access(full, F_OK) == 0) return 1;
+    if (err == ENOENT && access(full, F_OK) == 0) return kNoInterpreter;
     if (err == EACCES) denied = 1;
     else if (err != ENOENT && err != ENOTDIR) { last = err; break; }
   next:
     if (!end) break;
     p = end + 1;
   }
-  errno = denied ? EACCES : last;
-  return 0;
+  return denied ? EACCES : last;
 }
 
 static void start_custody(struct Killing *k, int subtree) {
@@ -544,25 +568,12 @@ int main(int argc, char **argv) {
     sigaction(SIGPIPE, &dfl, NULL);
     sigaction(SIGCHLD, &dfl, NULL);
     if (setsid() < 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
-    // Where the folder this process holds is now, which must be exactly the
-    // path the consent gate was shown, as the host resolved it before the
-    // gate. The path can have been swapped for a symlink since, or the folder
-    // moved, so the path is not asked again: the folder itself says where it
-    // is. A folder moved while the command runs is beyond any check made at
-    // its start; this one closes the gap between the gate and the exec, up to
-    // the few instructions from here to execve.
-    // A getcwd that fails says only that the path could not be read; the
-    // folder itself, held, says whether it was removed (no links left).
-    char here[PATH_MAX];
-    if (!getcwd(here, sizeof here)) {
-      struct stat held;
-      const int *why = stat(".", &held) == 0 && held.st_nlink == 0 ? &kNoFolder : &kUnplaced;
-      (void)!write(ep[1], why, sizeof *why);
-      _exit(126);
-    }
-    if (!inside(here, argv[2])) { (void)!write(ep[1], &kOutside, sizeof kOutside); _exit(126); }
-    if (strcmp(here, argv[3]) != 0) { (void)!write(ep[1], &kMoved, sizeof kMoved); _exit(126); }
-    int e = exec_on_path(argv + 4) ? kNoInterpreter : errno;
+    // Run only in the folder at exactly the path the consent gate was shown
+    // (exec_on_path checks before each attempt). A folder moved while the
+    // command runs is beyond any check made at its start; this one closes the
+    // gap between the gate and each exec attempt, up to the few instructions
+    // from the check to execve.
+    int e = exec_on_path(argv + 4, argv[2], argv[3]);
     (void)!write(ep[1], &e, sizeof e);
     _exit(e == ENOENT ? 127 : 126);
   }
