@@ -91,8 +91,9 @@ void main() {
     final moved = '${root.path}.moved';
     addTearDown(() {
       away.deleteSync(recursive: true);
-      Link(root.path).deleteSync();
-      Directory(moved).renameSync(root.path);
+      // Put back only what the gate moved: it may never have run.
+      if (FileSystemEntity.isLinkSync(root.path)) Link(root.path).deleteSync();
+      if (Directory(moved).existsSync()) Directory(moved).renameSync(root.path);
     });
     final swapping = Executor(
       root: root,

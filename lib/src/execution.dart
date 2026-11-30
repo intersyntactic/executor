@@ -253,8 +253,25 @@ final class _NoProcessGroup extends ExecNotStarted {
       'so a timeout could not kill what it starts ($reason)';
 }
 
-/// The working directory, [folder] as it was given, resolves outside the
-/// tree: by an absolute path, a `..`, or a symbolic link.
+/// The root with its symbolic links resolved, as one look found it: what the
+/// doorstop judges the folder it holds against.
+final class _RealRoot {
+  const _RealRoot._(this.path);
+
+  final String path;
+
+  /// [root] resolved, or null when it cannot be (a loop of links).
+  static _RealRoot? of(Directory root) {
+    try {
+      return _RealRoot._(canonicaliseExisting(root.absolute.path));
+    } on FileSystemException {
+      return null;
+    }
+  }
+}
+
+/// The working directory, at [folder], resolves outside the tree: by an
+/// absolute path, a `..`, or a symbolic link.
 final class _OutsideTree extends ExecNotStarted {
   const _OutsideTree(this.folder);
 
@@ -663,6 +680,13 @@ class Executor {
         : workingSubdir.startsWith('/')
         ? Directory(workingSubdir)
         : Directory('${root.path}/$workingSubdir');
+    // The root, resolved once and before any wait: the doorstop later judges
+    // the folder it holds against this, and a root resolved again after a
+    // wait (the install, the gate) would follow a root swapped during it.
+    final realRoot = _RealRoot.of(root);
+    if (realRoot == null) {
+      return _CouldNotStart('the root ${root.path} could not be resolved');
+    }
     final String doorstop;
     switch (await containment()) {
       case Doorstop(:final path):
@@ -670,20 +694,11 @@ class Executor {
       case NoProcessGroup(:final reason):
         return _NoProcessGroup(reason);
     }
-    // The root, resolved once and before the gate: the doorstop later judges
-    // the folder it holds against this, and a root resolved again after the
-    // gate would follow a root swapped while a person decided.
-    final String realRoot;
-    try {
-      realRoot = canonicaliseExisting(root.absolute.path);
-    } on FileSystemException {
-      return _OutsideTree(workingSubdir ?? '');
-    }
     // By path, so a person is not asked to approve a command the doorstop
     // would refuse; the doorstop's check, on the folder itself, is the one
     // that decides.
-    if (!isInsideTree(Directory(realRoot), cwd.absolute.path)) {
-      return _OutsideTree(workingSubdir ?? '');
+    if (!isInsideTree(Directory(realRoot.path), cwd.absolute.path)) {
+      return _OutsideTree(cwd.path);
     }
     // Asked before the gate, so nobody is asked to approve a program that
     // is not there. Not the last word: one removed after this is still
@@ -909,7 +924,7 @@ class Executor {
   /// and waits until the doorstop has said whether the exec succeeded.
   Future<_Launch> _startUnder(
     String doorstop,
-    String realRoot,
+    _RealRoot realRoot,
     List<String> argv,
     Directory cwd,
     String path,
@@ -938,7 +953,7 @@ class Executor {
     try {
       proc = await Process.start(
         doorstop,
-        [socketPath, realRoot, ...argv],
+        [socketPath, realRoot.path, ...argv],
         workingDirectory: cwd.path,
         // PWD too: a shell sets it from the directory it starts in, and a
         // command exec'd directly would otherwise inherit this process's.
@@ -1011,6 +1026,15 @@ class Executor {
         link.release();
         _letGoOf(proc);
         return _NotLaunched(_NoSuchFolder(cwd.path));
+      case DoorstopUnplaced():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(
+          _CouldNotStart(
+            'where the working directory ${cwd.path} is could not be read, '
+            'so it could not be judged inside the tree',
+          ),
+        );
       case DoorstopNoInterpreter():
         link.release();
         _letGoOf(proc);

@@ -51,9 +51,14 @@
   line, a `#!` line ending in CR, or a binary's loader) says so, as the
   doorstop's own exec found it (exit 126 from `run`, as `/bin/sh` has it),
   not that there is no such file. A bare name stops at that file on PATH, as
-  the check before the gate does, rather than running a later one.
-- The folder gone between the start and the exec is reported as a missing
-  working directory, not a missing program.
+  bash does ("bad interpreter"), rather than running a later program of the
+  same name; a file it may not run is still skipped, as execvp and bash
+  skip one.
+- The folder removed between the start and the exec is reported as a
+  missing working directory, not a missing program; one whose place could
+  not be read (a path too deep, an ancestor not searchable), or a root that
+  cannot be resolved, as a command that could not start, not as one outside
+  the tree.
 
 ## 0.3.0
 

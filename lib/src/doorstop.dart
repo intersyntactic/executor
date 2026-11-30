@@ -140,6 +140,7 @@ sealed class DoorstopSays {
     ['execfailed', final e] => _withInt(e, DoorstopExecFailed.new),
     ['outside'] => const DoorstopOutsideRoot(),
     ['no-folder'] => const DoorstopNoFolder(),
+    ['unplaced'] => const DoorstopUnplaced(),
     ['no-interpreter'] => const DoorstopNoInterpreter(),
     ['exited', final c] => _withInt(c, (c) => DoorstopEnded(Exited(c))),
     ['signalled', final s] => _withInt(s, (s) => DoorstopEnded(Signalled(s))),
@@ -180,7 +181,8 @@ final class DoorstopStarted extends DoorstopSays {
 }
 
 /// How the exec went: [DoorstopExecRan], [DoorstopExecFailed],
-/// [DoorstopOutsideRoot], [DoorstopNoFolder] or [DoorstopNoInterpreter].
+/// [DoorstopOutsideRoot], [DoorstopNoFolder], [DoorstopUnplaced] or
+/// [DoorstopNoInterpreter].
 sealed class DoorstopExec extends DoorstopSays {
   const DoorstopExec();
 }
@@ -206,6 +208,12 @@ final class DoorstopOutsideRoot extends DoorstopExec {
 /// Not run: the folder the command was to run in is gone.
 final class DoorstopNoFolder extends DoorstopExec {
   const DoorstopNoFolder();
+}
+
+/// Not run: where the folder the command was to run in is could not be read,
+/// so it could not be judged inside the root or not.
+final class DoorstopUnplaced extends DoorstopExec {
+  const DoorstopUnplaced();
 }
 
 /// Not run: the program's file is there, but the interpreter it names (its
