@@ -139,6 +139,7 @@ sealed class DoorstopSays {
     ['running'] => const DoorstopExecRan(),
     ['execfailed', final e] => _withInt(e, DoorstopExecFailed.new),
     ['outside'] => const DoorstopOutsideRoot(),
+    ['moved'] => const DoorstopMoved(),
     ['no-folder'] => const DoorstopNoFolder(),
     ['unplaced'] => const DoorstopUnplaced(),
     ['no-interpreter'] => const DoorstopNoInterpreter(),
@@ -181,8 +182,8 @@ final class DoorstopStarted extends DoorstopSays {
 }
 
 /// How the exec went: [DoorstopExecRan], [DoorstopExecFailed],
-/// [DoorstopOutsideRoot], [DoorstopNoFolder], [DoorstopUnplaced] or
-/// [DoorstopNoInterpreter].
+/// [DoorstopOutsideRoot], [DoorstopMoved], [DoorstopNoFolder],
+/// [DoorstopUnplaced] or [DoorstopNoInterpreter].
 sealed class DoorstopExec extends DoorstopSays {
   const DoorstopExec();
 }
@@ -203,6 +204,12 @@ final class DoorstopExecFailed extends DoorstopExec {
 /// the path to it, was not inside the root.
 final class DoorstopOutsideRoot extends DoorstopExec {
   const DoorstopOutsideRoot();
+}
+
+/// Not run: the folder the command was in is inside the root, but not at the
+/// path the consent gate was shown.
+final class DoorstopMoved extends DoorstopExec {
+  const DoorstopMoved();
 }
 
 /// Not run: the folder the command was to run in is gone.

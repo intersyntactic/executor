@@ -38,12 +38,17 @@
   are removed; `ExecTimer.answer` is new. A missing program is still refused
   before the consent gate is asked; one removed after that check is reported
   as missing too, from the failed exec.
-- The working directory is checked twice: by path before the consent gate,
-  and by the doorstop from inside the folder the command will run in, just
-  before the exec, against the root as it was resolved before the gate. A
-  working folder, or the root itself, swapped for a link out of the tree
-  while a person decides is refused, and nothing runs. A folder moved while
-  the command runs is beyond any check made at its start.
+- The working directory is resolved once, before the consent gate, and
+  `ExecRequest.cwd` is that path: absolute, with no `.`, `..` or symbolic
+  link in it. The command runs in the folder at exactly that path or not at
+  all: the doorstop, from inside the folder, just before the exec, requires
+  the folder to be there. A working folder, or the root itself, swapped for
+  a link out of the tree while a person decides is refused as outside the
+  tree; one moved elsewhere in the tree, as no longer where it was approved.
+  Nothing runs in either case. A different folder put at exactly the
+  approved path is run: a path is what the gate approves, and the folder's
+  contents could change just as well. `PWD` is that resolved path. A folder
+  moved while the command runs is beyond any check made at its start.
 - What runs is the argv that was approved: it is copied before the consent
   gate, so a caller changing its list while a person decides changes
   nothing.

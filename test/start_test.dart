@@ -118,7 +118,7 @@ void main() {
       );
       expect(n.why, 'this command was not approved');
       expect(asked.single.argv, ['echo', 'hi']);
-      expect(asked.single.cwd.path, tree.path);
+      expect(asked.single.cwd.path, tree.resolveSymbolicLinksSync());
     });
 
     test('the default gate refuses everything', () async {

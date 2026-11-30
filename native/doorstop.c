@@ -1,9 +1,11 @@
 // doorstop: the parent of a command is_executor runs.
 //
-//   doorstop <socket> <root> <command> [args...]
+//   doorstop <socket> <root> <folder> <command> [args...]
 //                                 run the command for the host, refusing it
-//                                 unless the folder it starts in is <root>
-//                                 (a path with no symlinks) or inside it
+//                                 unless the folder it starts in is at
+//                                 exactly <folder>, the path the consent
+//                                 gate was shown (both <root> and <folder>
+//                                 are paths with no symlinks)
 //   doorstop --probe              exit 0, printing `subreaper <0|1>`
 //
 // The doorstop holds the command unreaped after it exits, so the command's
@@ -16,9 +18,10 @@
 // any exited or signalled line.
 //   doorstop -> host:
 //     started <pid> subreaper <0|1>
-//     running | execfailed <errno> | outside | no-folder | unplaced
+//     running | execfailed <errno> | outside | moved | no-folder | unplaced
 //       | no-interpreter
 //                 (the exec, either way. outside: the folder is not in <root>;
+//                 moved: it is in <root>, but not at <folder>;
 //                 no-folder: it is gone; unplaced: where it is could not be
 //                 read; no-interpreter: the program is there, the interpreter
 //                 it names is not)
@@ -74,7 +77,9 @@ static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SI
 // kNoInterpreter: the program's file is there, but the interpreter it names
 // (its #! line, or a binary's loader) is not. kUnplaced: where the folder is
 // could not be read (too deep for a path, or an ancestor not searchable).
-static const int kOutside = -1, kNoFolder = -2, kNoInterpreter = -3, kUnplaced = -4;
+// kMoved: the folder is inside the root, but not at the path that was shown.
+static const int kOutside = -1, kNoFolder = -2, kNoInterpreter = -3, kUnplaced = -4,
+                 kMoved = -5;
 
 // Whether path is root or below it; both absolute, neither with symlinks.
 static int inside(const char *path, const char *root) {
@@ -488,7 +493,7 @@ int main(int argc, char **argv) {
     printf("subreaper %d\n", set_subreaper());
     return 0;
   }
-  if (argc < 4) { fprintf(stderr, "usage: doorstop <socket> <root> <command> [args...] | --probe\n"); return 125; }
+  if (argc < 5) { fprintf(stderr, "usage: doorstop <socket> <root> <folder> <command> [args...] | --probe\n"); return 125; }
   close_from(3);  // whatever the host left open beyond stdio is not ours to hold
   s = socket(AF_UNIX, SOCK_STREAM, 0);
   struct sockaddr_un a;
@@ -539,12 +544,13 @@ int main(int argc, char **argv) {
     sigaction(SIGPIPE, &dfl, NULL);
     sigaction(SIGCHLD, &dfl, NULL);
     if (setsid() < 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
-    // Where the folder this process holds is now, judged against the root as
-    // the host resolved it before the consent gate: the path the host checked
-    // can have been swapped for a symlink since, so the path is not asked
-    // again. A folder moved while the command runs is beyond any check made
-    // at its start; this one closes the gap between the host's check and the
-    // exec, up to the few instructions from here to execve.
+    // Where the folder this process holds is now, which must be exactly the
+    // path the consent gate was shown, as the host resolved it before the
+    // gate. The path can have been swapped for a symlink since, or the folder
+    // moved, so the path is not asked again: the folder itself says where it
+    // is. A folder moved while the command runs is beyond any check made at
+    // its start; this one closes the gap between the gate and the exec, up to
+    // the few instructions from here to execve.
     // A getcwd that fails says only that the path could not be read; the
     // folder itself, held, says whether it was removed (no links left).
     char here[PATH_MAX];
@@ -555,7 +561,8 @@ int main(int argc, char **argv) {
       _exit(126);
     }
     if (!inside(here, argv[2])) { (void)!write(ep[1], &kOutside, sizeof kOutside); _exit(126); }
-    int e = exec_on_path(argv + 3) ? kNoInterpreter : errno;
+    if (strcmp(here, argv[3]) != 0) { (void)!write(ep[1], &kMoved, sizeof kMoved); _exit(126); }
+    int e = exec_on_path(argv + 4) ? kNoInterpreter : errno;
     (void)!write(ep[1], &e, sizeof e);
     _exit(e == ENOENT ? 127 : 126);
   }
@@ -589,6 +596,7 @@ int main(int argc, char **argv) {
       int e;
       ssize_t got = read(ep[0], &e, sizeof e);
       if (got == (ssize_t)sizeof e && e == kOutside) say("outside\n", 0, 0);
+      else if (got == (ssize_t)sizeof e && e == kMoved) say("moved\n", 0, 0);
       else if (got == (ssize_t)sizeof e && e == kNoFolder) say("no-folder\n", 0, 0);
       else if (got == (ssize_t)sizeof e && e == kNoInterpreter) say("no-interpreter\n", 0, 0);
       else if (got == (ssize_t)sizeof e && e == kUnplaced) say("unplaced\n", 0, 0);
