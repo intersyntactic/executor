@@ -193,6 +193,26 @@ void main() {
     },
   );
 
+  test('a folder that cannot be resolved could not start, and is not called '
+      'outside the tree', () async {
+    Link('${root.path}/loop').createSync('${root.path}/loop');
+    final r = await ex.run(['pwd'], workingSubdir: 'loop', taps: ExecTaps.none);
+    expect(r.refused, isFalse, reason: r.stderr);
+    expect(r.stderr, contains('could not be resolved'));
+  });
+
+  test('a folder named in another Unicode form on a volume that ignores the '
+      'form runs', () async {
+    // Decomposed on disk, composed in the request.
+    Directory('${root.path}/café').createSync();
+    if (!Directory('${root.path}/café').existsSync()) {
+      markTestSkipped('this volume tells Unicode forms apart');
+      return;
+    }
+    final r = await ex.run(['pwd'], workingSubdir: 'café', taps: ExecTaps.none);
+    expect(r.exitCode, 0, reason: r.stderr);
+  });
+
   test('a `..` out of the tree is refused', () async {
     final r = await ex.run(
       ['pwd'],

@@ -5,8 +5,11 @@ leader of a process group of its own, so a timeout kills everything it
 started. Moved out of intersyntactic's monorepo so the program driver and the
 monorepo's own tools share one copy.
 
-A working directory must stay inside the executor's root, judged by
-[is_path_confinement](https://github.com/intersyntactic/path_confinement).
+A working directory must be inside the executor's root. It is resolved once,
+before the consent gate, with
+[is_path_confinement](https://github.com/intersyntactic/path_confinement): the
+gate is shown that path (absolute, with no `.`, `..` or symbolic link in it),
+and the command runs in the folder at exactly that path or not at all.
 
 ## The doorstop
 

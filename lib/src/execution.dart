@@ -748,9 +748,12 @@ class Executor {
     // command the doorstop would refuse; the doorstop's check, on the folder
     // itself, is the one that decides.
     final folder = _RealFolder.of(cwd);
-    if (folder == null || !realRoot.holds(folder)) {
-      return _OutsideTree(cwd.path);
+    if (folder == null) {
+      return _CouldNotStart(
+        'the working directory ${cwd.path} could not be resolved',
+      );
     }
+    if (!realRoot.holds(folder)) return _OutsideTree(cwd.path);
     // Asked before the gate, so nobody is asked to approve a program that
     // is not there. Not the last word: one removed after this is still
     // reported as missing, by the doorstop's failed exec. The folder first,
