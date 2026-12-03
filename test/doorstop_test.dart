@@ -11,7 +11,21 @@ import 'dart:io';
 
 import 'package:is_executor/is_executor.dart';
 import 'package:is_executor/src/doorstop.dart'
-    show DoorstopLeftovers, DoorstopSays, installDoorstopIn;
+    show
+        DoorstopEnded,
+        DoorstopExecFailed,
+        DoorstopExecRan,
+        DoorstopKillAnswer,
+        DoorstopLeftovers,
+        DoorstopMoved,
+        DoorstopNoDeathSignal,
+        DoorstopNoFolder,
+        DoorstopNoInterpreter,
+        DoorstopOutsideRoot,
+        DoorstopSays,
+        DoorstopStarted,
+        DoorstopUnplaced,
+        installDoorstopIn;
 import 'package:test/test.dart';
 
 import 'support/run_reporting_lines.dart';
@@ -370,8 +384,13 @@ void main() {
 
     test('the doorstop says whether it can adopt orphans', () async {
       final d = await installDoorstopIn(tree, Abi.current()) as Doorstop;
-      // Linux allows it unless a sandbox denies the prctl; macOS has none.
-      expect(d.adoptsOrphans, Platform.isLinux);
+      // What its own probe says, read again: a sandbox can deny the prctl.
+      final probe = Process.runSync(d.path, ['--probe']);
+      // cast-ok: Process.runSync decodes stdout to a String
+      final said = (probe.stdout as String).trim();
+      expect(d.adoptsOrphans, said.startsWith('subreaper 1'), reason: said);
+      // Installed, so on Linux the death signal was not refused.
+      if (Platform.isLinux) expect(said, endsWith('deathsignal 1'));
     });
 
     test('installDoorstop installs again once its file has gone', () async {
@@ -383,22 +402,55 @@ void main() {
   });
 
   group('what the doorstop says', () {
-    test('each line it writes is read', () {
-      expect(DoorstopSays.parse('started 12 subreaper 1'), isNotNull);
-      expect(DoorstopSays.parse('running'), isNotNull);
-      expect(DoorstopSays.parse('execfailed 2'), isNotNull);
-      expect(DoorstopSays.parse('outside'), isNotNull);
-      expect(DoorstopSays.parse('moved'), isNotNull);
-      expect(DoorstopSays.parse('no-folder'), isNotNull);
-      expect(DoorstopSays.parse('unplaced'), isNotNull);
-      expect(DoorstopSays.parse('no-interpreter'), isNotNull);
-      expect(DoorstopSays.parse('exited 0'), isNotNull);
-      expect(DoorstopSays.parse('signalled 9'), isNotNull);
-      expect(DoorstopSays.parse('none-seen'), isNotNull);
-      expect(DoorstopSays.parse('incomplete 3'), isNotNull);
-      expect(DoorstopSays.parse('unknown'), isNotNull);
-      expect(DoorstopSays.parse('leftovers group 1 adopted -1'), isNotNull);
-      expect(DoorstopSays.parse('leftovers unknown'), isNotNull);
+    test('each line it writes is read as what it says', () {
+      expect(
+        DoorstopSays.parse('started 12 subreaper 1'),
+        isA<DoorstopStarted>(),
+      );
+      expect(DoorstopSays.parse('running'), isA<DoorstopExecRan>());
+      expect(DoorstopSays.parse('execfailed 2'), isA<DoorstopExecFailed>());
+      expect(DoorstopSays.parse('outside'), isA<DoorstopOutsideRoot>());
+      expect(DoorstopSays.parse('moved'), isA<DoorstopMoved>());
+      expect(DoorstopSays.parse('no-folder'), isA<DoorstopNoFolder>());
+      expect(DoorstopSays.parse('unplaced'), isA<DoorstopUnplaced>());
+      expect(
+        DoorstopSays.parse('no-interpreter'),
+        isA<DoorstopNoInterpreter>(),
+      );
+      expect(
+        DoorstopSays.parse('no-death-signal'),
+        isA<DoorstopNoDeathSignal>(),
+      );
+      expect(DoorstopSays.parse('exited 0'), isA<DoorstopEnded>());
+      expect(DoorstopSays.parse('signalled 9'), isA<DoorstopEnded>());
+      expect(DoorstopSays.parse('none-seen'), isA<DoorstopKillAnswer>());
+      expect(DoorstopSays.parse('incomplete 3'), isA<DoorstopKillAnswer>());
+      expect(DoorstopSays.parse('unknown'), isA<DoorstopKillAnswer>());
+      expect(
+        DoorstopSays.parse('leftovers group 1 adopted -1'),
+        isA<DoorstopLeftovers>(),
+      );
+      expect(DoorstopSays.parse('leftovers unknown'), isA<DoorstopLeftovers>());
+    });
+
+    test('every line in the C source is read', () {
+      // Every "...\n" literal on a line that calls say( in
+      // native/doorstop.c (both arms of a ?: too), its numbers filled in: a
+      // line renamed there, or added, and not here, is caught without a
+      // sandbox.
+      final calls = File('native/doorstop.c')
+          .readAsLinesSync()
+          .where((l) => l.contains('say('));
+      final lines = {
+        for (final call in calls)
+          for (final m in RegExp(r'"([^"\\]*)\\n"').allMatches(call))
+            m.group(1)!.replaceAll('%ld', '1'),
+      };
+      expect(lines, containsAll(['exited 1', 'signalled 1']));
+      expect(lines.length, greaterThan(12), reason: 'the pattern found $lines');
+      for (final line in lines) {
+        expect(DoorstopSays.parse(line), isNotNull, reason: line);
+      }
     });
 
     test('a negative group count is an answer: not seen', () {

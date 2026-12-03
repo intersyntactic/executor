@@ -34,8 +34,8 @@ final class Doorstop extends ProcessContainment {
   final bool adoptsOrphans;
 }
 
-/// No command can be run here as the leader of a process group of its own,
-/// so a timeout could not kill what it starts, for [reason].
+/// No command can be run under the doorstop here, for [reason], so nothing
+/// would make a timeout, a kill or this process dying end what it starts.
 final class NoProcessGroup extends ProcessContainment {
   const NoProcessGroup(this.reason);
 
@@ -81,7 +81,11 @@ Future<ProcessContainment> installDoorstopIn(Directory root, Abi abi) async {
   }
   ProcessContainment? installed;
   try {
-    return installed = await _installInto(folder, build.base64);
+    return installed = await _installInto(
+      folder,
+      build.base64,
+      linux: abi == Abi.linuxX64 || abi == Abi.linuxArm64,
+    );
   } finally {
     // Kept only for a doorstop: a refusal is not kept, so each one, or a
     // throw, would otherwise leave a folder.
@@ -95,7 +99,13 @@ Future<ProcessContainment> installDoorstopIn(Directory root, Abi abi) async {
   }
 }
 
-Future<ProcessContainment> _installInto(Directory folder, String bytes) async {
+/// [linux]: the build is for Linux, whose probe also answers whether the
+/// death signal is refused.
+Future<ProcessContainment> _installInto(
+  Directory folder,
+  String bytes, {
+  required bool linux,
+}) async {
   try {
     final file = File('${folder.path}/doorstop');
     await file.writeAsBytes(base64.decode(bytes), flush: true);
@@ -112,8 +122,26 @@ Future<ProcessContainment> _installInto(Directory folder, String bytes) async {
     }
     // cast-ok: Process.run decodes stdout to a String
     final said = (probe.stdout as String).trim();
-    // wire-ok: the probe's one line, read once here
-    return Doorstop._(file.path, adoptsOrphans: said == 'subreaper 1');
+    // wire-ok: the probe's one line, read once here. A Linux build must
+    // answer the death signal; any other build has none to answer.
+    return switch ((linux, said.split(' '))) {
+      (true, ['subreaper', '0' || '1', 'deathsignal', '0']) =>
+        const NoProcessGroup(
+          'a sandbox would not let a command be set to die with its parent, '
+          'so a killed doorstop would leave it running',
+        ),
+      (true, ['subreaper', '1', 'deathsignal', '1']) ||
+      (false, ['subreaper', '1']) => Doorstop._(file.path, adoptsOrphans: true),
+      (true, ['subreaper', '0', 'deathsignal', '1']) ||
+      (
+        false,
+        ['subreaper', '0'],
+      ) => Doorstop._(file.path, adoptsOrphans: false),
+      _ => NoProcessGroup(
+        'the doorstop at ${file.path} answered its probe with "$said", '
+        'which this library does not read',
+      ),
+    };
   } on FileSystemException catch (e) {
     return NoProcessGroup('could not install the doorstop: ${e.message}');
   } on ProcessException catch (e) {
@@ -143,6 +171,7 @@ sealed class DoorstopSays {
     ['no-folder'] => const DoorstopNoFolder(),
     ['unplaced'] => const DoorstopUnplaced(),
     ['no-interpreter'] => const DoorstopNoInterpreter(),
+    ['no-death-signal'] => const DoorstopNoDeathSignal(),
     ['exited', final c] => _withInt(c, (c) => DoorstopEnded(Exited(c))),
     ['signalled', final s] => _withInt(s, (s) => DoorstopEnded(Signalled(s))),
     ['none-seen'] => const DoorstopKillAnswer(NoneSeen()),
@@ -183,7 +212,7 @@ final class DoorstopStarted extends DoorstopSays {
 
 /// How the exec went: [DoorstopExecRan], [DoorstopExecFailed],
 /// [DoorstopOutsideRoot], [DoorstopMoved], [DoorstopNoFolder],
-/// [DoorstopUnplaced] or [DoorstopNoInterpreter].
+/// [DoorstopUnplaced], [DoorstopNoInterpreter] or [DoorstopNoDeathSignal].
 sealed class DoorstopExec extends DoorstopSays {
   const DoorstopExec();
 }
@@ -227,6 +256,13 @@ final class DoorstopUnplaced extends DoorstopExec {
 /// `#!` line, or a binary's loader) is not.
 final class DoorstopNoInterpreter extends DoorstopExec {
   const DoorstopNoInterpreter();
+}
+
+/// Not run (Linux): the command could not be set to die with the doorstop,
+/// because a sandbox refused it, so a killed doorstop would have left it
+/// running.
+final class DoorstopNoDeathSignal extends DoorstopExec {
+  const DoorstopNoDeathSignal();
 }
 
 /// The command ended, [how]. Read without reaping it.

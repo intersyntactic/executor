@@ -6,7 +6,8 @@
 //                                 exactly <folder>, the path the consent
 //                                 gate was shown (both <root> and <folder>
 //                                 are paths with no symlinks)
-//   doorstop --probe              exit 0, printing `subreaper <0|1>`
+//   doorstop --probe              exit 0, printing `subreaper <0|1>`, and on
+//                                 Linux ` deathsignal <0|1>` after it
 //
 // The doorstop holds the command unreaped after it exits, so the command's
 // pid and process group cannot be reused, and it is the only process that
@@ -19,12 +20,14 @@
 //   doorstop -> host:
 //     started <pid> subreaper <0|1>
 //     running | execfailed <errno> | outside | moved | no-folder | unplaced
-//       | no-interpreter
+//       | no-interpreter | no-death-signal
 //                 (the exec, either way. outside: the folder is not in <root>;
 //                 moved: it is in <root>, but not at <folder>;
 //                 no-folder: it is gone; unplaced: where it is could not be
 //                 read; no-interpreter: the program is there, the interpreter
-//                 it names is not)
+//                 it names is not; no-death-signal: on Linux, the command
+//                 could not be set to die with the doorstop, so it was not
+//                 run)
 //     exited <code> | signalled <signal>
 //     none-seen | incomplete <n> | unknown         (answers kill)
 //     leftovers group <n> adopted <n|-1> | leftovers unknown
@@ -78,8 +81,10 @@ static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SI
 // (its #! line, or a binary's loader) is not. kUnplaced: where the folder is
 // could not be read (too deep for a path, or an ancestor not searchable).
 // kMoved: the folder is inside the root, but not at the path that was shown.
+// kNoDeathSignal (Linux): the command could not be set to die with the
+// doorstop (a sandbox refused PR_SET_PDEATHSIG), so it was not run.
 static const int kOutside = -1, kNoFolder = -2, kNoInterpreter = -3, kUnplaced = -4,
-                 kMoved = -5;
+                 kMoved = -5, kNoDeathSignal = -6;
 
 // Whether path is root or below it; both absolute, neither with symlinks.
 static int inside(const char *path, const char *root) {
@@ -514,7 +519,14 @@ int main(int argc, char **argv) {
   // Runs, and says what it can do here: whether orphans can be adopted (a
   // seccomp profile can deny it), so the host can say what it promises.
   if (argc == 2 && !strcmp(argv[1], "--probe")) {
+#ifdef __linux__
+    // The child sets the same death signal before every exec, under the same
+    // sandbox as this process: refused here, it would be refused there.
+    printf("subreaper %d deathsignal %d\n", set_subreaper(),
+           prctl(PR_SET_PDEATHSIG, SIGKILL) == 0);
+#else
     printf("subreaper %d\n", set_subreaper());
+#endif
     return 0;
   }
   if (argc < 5) { fprintf(stderr, "usage: doorstop <socket> <root> <folder> <command> [args...] | --probe\n"); return 125; }
@@ -558,7 +570,7 @@ int main(int argc, char **argv) {
     // The doorstop killed from outside takes the command with it (unless
     // the command changes credentials, which clears this). Where a sandbox
     // refuses it, the command does not run without that promise.
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) { int e = kNoDeathSignal; (void)!write(ep[1], &e, sizeof e); _exit(126); }
     if (getppid() != me) _exit(125);
 #endif
     // Ignored dispositions survive exec: give the command the defaults.
@@ -612,6 +624,7 @@ int main(int argc, char **argv) {
       else if (got == (ssize_t)sizeof e && e == kNoFolder) say("no-folder\n", 0, 0);
       else if (got == (ssize_t)sizeof e && e == kNoInterpreter) say("no-interpreter\n", 0, 0);
       else if (got == (ssize_t)sizeof e && e == kUnplaced) say("unplaced\n", 0, 0);
+      else if (got == (ssize_t)sizeof e && e == kNoDeathSignal) say("no-death-signal\n", 0, 0);
       else if (got == (ssize_t)sizeof e) say("execfailed %ld\n", e, 0);
       else if (got == 0) say("running\n", 0, 0);  // EOF: the exec closed it
       if (got >= 0 || errno != EAGAIN) { close(ep[0]); ep_open = 0; }
