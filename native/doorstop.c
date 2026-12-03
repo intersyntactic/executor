@@ -6,7 +6,8 @@
 //                                 exactly <folder>, the path the consent
 //                                 gate was shown (both <root> and <folder>
 //                                 are paths with no symlinks)
-//   doorstop --probe              exit 0, printing `subreaper <0|1>`
+//   doorstop --probe              exit 0, printing `subreaper <0|1>`, and on
+//                                 Linux ` deathsignal <0|1>` after it
 //
 // The doorstop holds the command unreaped after it exits, so the command's
 // pid and process group cannot be reused, and it is the only process that
@@ -518,7 +519,14 @@ int main(int argc, char **argv) {
   // Runs, and says what it can do here: whether orphans can be adopted (a
   // seccomp profile can deny it), so the host can say what it promises.
   if (argc == 2 && !strcmp(argv[1], "--probe")) {
+#ifdef __linux__
+    // The child sets the same death signal before every exec, under the same
+    // sandbox as this process: refused here, it would be refused there.
+    printf("subreaper %d deathsignal %d\n", set_subreaper(),
+           prctl(PR_SET_PDEATHSIG, SIGKILL) == 0);
+#else
     printf("subreaper %d\n", set_subreaper());
+#endif
     return 0;
   }
   if (argc < 5) { fprintf(stderr, "usage: doorstop <socket> <root> <folder> <command> [args...] | --probe\n"); return 125; }

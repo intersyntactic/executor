@@ -113,7 +113,20 @@ Future<ProcessContainment> _installInto(Directory folder, String bytes) async {
     // cast-ok: Process.run decodes stdout to a String
     final said = (probe.stdout as String).trim();
     // wire-ok: the probe's one line, read once here
-    return Doorstop._(file.path, adoptsOrphans: said == 'subreaper 1');
+    return switch (said.split(' ')) {
+      ['subreaper', '0' || '1', 'deathsignal', '0'] => const NoProcessGroup(
+        'a sandbox would not let a command be set to die with its parent, '
+        'so a killed doorstop would leave it running',
+      ),
+      ['subreaper', '1'] || ['subreaper', '1', 'deathsignal', '1'] =>
+        Doorstop._(file.path, adoptsOrphans: true),
+      ['subreaper', '0'] || ['subreaper', '0', 'deathsignal', '1'] =>
+        Doorstop._(file.path, adoptsOrphans: false),
+      _ => NoProcessGroup(
+        'the doorstop at ${file.path} answered its probe with "$said", '
+        'which this library does not read',
+      ),
+    };
   } on FileSystemException catch (e) {
     return NoProcessGroup('could not install the doorstop: ${e.message}');
   } on ProcessException catch (e) {
