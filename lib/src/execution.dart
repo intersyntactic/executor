@@ -54,28 +54,47 @@ class ExecRequest {
   /// starts.
   final Directory cwd;
 
-  /// There is ONE description of a command here, and it is [argv]: what
-  /// [Executor.run] executes is what `display` shows a person. A second
-  /// description (a script beside the argv) could disagree with the first;
-  /// with no second description there is nothing to disagree.
+  /// There is ONE description of a command here, [argv] in [cwd]: what
+  /// [Executor.run] executes, and where, is what `display` shows a person. A
+  /// second description (a script beside the argv) could disagree with the
+  /// first; with no second description there is nothing to disagree.
   const ExecRequest({required this.argv, required this.cwd});
 
   /// For a human being asked to approve it, and for a gate deciding without
-  /// one. Renders [argv], the program and arguments exactly as they are
-  /// executed, never a parallel description of them. Input that
-  /// [Executor.runWithInput] writes to the command's stdin is not shown.
+  /// one. Renders [cwd] and [argv], the folder and the program and arguments
+  /// exactly as they are executed, never a parallel description of them:
+  /// `in "/path/to/folder": git status`. Input that [Executor.runWithInput]
+  /// writes to the command's stdin is not shown.
   ///
-  /// Quoting is an ALLOW-list of plain characters, not a search for a space:
-  /// the sink is a terminal that also acts on \n, \r, \t and NBSP. Quoted only
-  /// for a space, a token carrying a newline would render unquoted and could
-  /// forge this prompt's own `[y/N]` line, an NBSP would read as two
-  /// arguments, and an empty argument would be invisible. Anything outside
-  /// the plain set is escaped.
-  String get display => argv.map(_quote).join(' ');
+  /// The folder is always quoted, so where it ends is never in doubt. Each
+  /// argument is quoted by an ALLOW-list of plain characters, not a search
+  /// for a space: the sink is a terminal that also acts on \n, \r, \t and
+  /// NBSP. Quoted only for a space, a token carrying a newline would render
+  /// unquoted and could forge this prompt's own `[y/N]` line, an NBSP would
+  /// read as two arguments, and an empty argument would be invisible.
+  /// Anything outside the plain set is escaped, and inside quotes so is every
+  /// character a terminal may act on or not draw: controls, format
+  /// characters (a right-to-left override would reorder what follows), line
+  /// and paragraph separators, and every space but the plain one.
+  String get display =>
+      'in ${_quoted(cwd.path)}: ${argv.map(_quote).join(' ')}';
 
   static final RegExp _plain = RegExp(r'^[A-Za-z0-9._/:=@,+-]+$');
 
-  static String _quote(String a) => _plain.hasMatch(a) ? a : jsonEncode(a);
+  static final RegExp _unseen = RegExp(
+    r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}]',
+    unicode: true,
+  );
+
+  static String _quote(String a) => _plain.hasMatch(a) ? a : _quoted(a);
+
+  static String _quoted(String s) =>
+      jsonEncode(s).replaceAllMapped(_unseen, (m) {
+        final c = m[0]!.runes.single;
+        if (c == 0x20) return ' ';
+        final hex = c.toRadixString(16);
+        return c <= 0xFFFF ? '\\u${hex.padLeft(4, '0')}' : '\\u{$hex}';
+      });
 
   @override
   String toString() => display;
