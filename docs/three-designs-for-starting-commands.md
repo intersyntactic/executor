@@ -117,10 +117,25 @@ options:
    which brings back the same question.
 3. **The host starts itself again as the parent** (`Platform.resolvedExecutable` with a
    flag that makes it act as the command parent). The app's own binary is already
-   shipped and allowed to run. *Unmeasured:* a Flutter app restarting itself may bring up
-   its engine (or, on macOS, a Dock icon), and a Dart parent has to keep `dart:io`
-   `Process` out of the process entirely (the runner's R1). This looks like the most
-   promising option and is the least checked.
+   shipped, signed and allowed to run. The C stays, shipped as a shared library, which
+   build hooks do support.
+
+   *Measured 3 December:* the command parent's C, built as a shared library, called
+   through FFI from the `main` of a Dart AOT executable, passed every test in this
+   package's suite three times on macOS (118) and on Linux (117 and 2 skipped, the same
+   as the C program), death signal and orphan adoption included. One change was needed:
+   the C closes every file descriptor from 3 up at start, and inside a Dart process that
+   closes the VM's own (it aborted: `kevent failed Bad file descriptor`). Without that
+   step the command still inherits only stdin, stdout and stderr on both systems, but the
+   parent may hold a descriptor the host leaked to it. Costs per command: about 4 ms more
+   to start on Linux and 23 ms more on macOS, and 14 MB of memory for the parent
+   against 1.7 MB.
+
+   *Not measured:* a library can't put a line in its host's `main`, so every host has to
+   route the flag itself. A Flutter app would have to do it in its native `main`, before
+   the engine starts (otherwise a window appears). There the C runs with no Dart VM at
+   all, so it can close descriptors and costs what the C program costs. A host run with
+   `dart run` has no executable of its own to start again.
 4. **Back to the shim.** No shipping problem; gives up dying with the host, pinned ids and
    orphan adoption.
 
