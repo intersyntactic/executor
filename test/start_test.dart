@@ -22,6 +22,22 @@ void main() {
   Executor exec({ConsentGate? consent}) =>
       Executor(root: tree, consent: consent ?? (_) async => true);
 
+  test('what runs is what was approved, though the caller changes its list '
+      'while the gate decides', () async {
+    final argv = ['/bin/echo', 'approved'];
+    final approvedBy = Completer<List<String>>();
+    final running = exec(
+      consent: (request) async {
+        argv[1] = 'changed';
+        approvedBy.complete(request.argv);
+        return true;
+      },
+    ).start(argv, taps: ExecTaps.none);
+    final r = startedResult(await running.result);
+    expect(r.stdout.trim(), 'approved');
+    expect(await approvedBy.future, ['/bin/echo', 'approved']);
+  });
+
   test(
     'the streams put together are the result, a character cut across '
     'two chunks comes through whole, and the last line needs no newline',
@@ -102,7 +118,7 @@ void main() {
       );
       expect(n.why, 'this command was not approved');
       expect(asked.single.argv, ['echo', 'hi']);
-      expect(asked.single.cwd.path, tree.path);
+      expect(asked.single.cwd.path, tree.resolveSymbolicLinksSync());
     });
 
     test('the default gate refuses everything', () async {

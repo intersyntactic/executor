@@ -1,7 +1,12 @@
 // doorstop: the parent of a command is_executor runs.
 //
-//   doorstop <socket> <command> [args...]    run the command for the host
-//   doorstop --probe                         exit 0, printing `subreaper <0|1>`
+//   doorstop <socket> <root> <folder> <command> [args...]
+//                                 run the command for the host, refusing it
+//                                 unless the folder it starts in is at
+//                                 exactly <folder>, the path the consent
+//                                 gate was shown (both <root> and <folder>
+//                                 are paths with no symlinks)
+//   doorstop --probe              exit 0, printing `subreaper <0|1>`
 //
 // The doorstop holds the command unreaped after it exits, so the command's
 // pid and process group cannot be reused, and it is the only process that
@@ -13,7 +18,13 @@
 // any exited or signalled line.
 //   doorstop -> host:
 //     started <pid> subreaper <0|1>
-//     running | execfailed <errno>                  (the exec, either way)
+//     running | execfailed <errno> | outside | moved | no-folder | unplaced
+//       | no-interpreter
+//                 (the exec, either way. outside: the folder is not in <root>;
+//                 moved: it is in <root>, but not at <folder>;
+//                 no-folder: it is gone; unplaced: where it is could not be
+//                 read; no-interpreter: the program is there, the interpreter
+//                 it names is not)
 //     exited <code> | signalled <signal>
 //     none-seen | incomplete <n> | unknown         (answers kill)
 //     leftovers group <n> adopted <n|-1> | leftovers unknown
@@ -33,6 +44,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -41,6 +53,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <sys/un.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -57,6 +70,24 @@
 // EOF; the command gets the defaults back before exec.
 static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU};
 #define N_HOST_SIGNALS (sizeof kHostSignals / sizeof kHostSignals[0])
+
+// Sent on the exec-error pipe in place of an errno, which is never negative.
+// kOutside: the folder the command is in was read, and is not inside the
+// root. kNoFolder: that folder has been removed since the start.
+// kNoInterpreter: the program's file is there, but the interpreter it names
+// (its #! line, or a binary's loader) is not. kUnplaced: where the folder is
+// could not be read (too deep for a path, or an ancestor not searchable).
+// kMoved: the folder is inside the root, but not at the path that was shown.
+static const int kOutside = -1, kNoFolder = -2, kNoInterpreter = -3, kUnplaced = -4,
+                 kMoved = -5;
+
+// Whether path is root or below it; both absolute, neither with symlinks.
+static int inside(const char *path, const char *root) {
+  size_t n = strlen(root);
+  while (n > 1 && root[n - 1] == '/') n--;
+  if (n == 1 && root[0] == '/') return 1;
+  return strncmp(path, root, n) == 0 && (path[n] == 0 || path[n] == '/');
+}
 
 enum {
   kRoundMs = 10,          // between kill rounds while the host waits
@@ -235,8 +266,9 @@ static struct Census census(pid_t c, int kill_adopted) {
   struct Census k = {0, 0, 0, 0, 0, 0};
   int self = c_live(c);
   if (self < 0) { k.failed = 1; return k; }
-  k.self = self;
+  // self is what count found, not what c_live saw: c can die between them.
   if (self && count(c, &k.group, &k.unkillable) < 0) { k.failed = 1; return k; }
+  k.self = k.group + k.unkillable;
   DIR *d = opendir("/proc");
   if (!d) { k.failed = 1; return k; }
   struct dirent *e;
@@ -303,8 +335,9 @@ static struct Census census(pid_t c, int kill_adopted) {
   struct Census k = {0, 0, 0, 0, 0, 0};
   int self = c_live(c);
   if (self < 0) { k.failed = 1; return k; }
-  k.self = self;
+  // self is what count found, not what c_live saw: c can die between them.
   if (self && count(c, &k.group, &k.unkillable) < 0) { k.failed = 1; return k; }
+  k.self = k.group + k.unkillable;
   int cap = 256, n = 0;
   pid_t *pids = NULL;
   for (;;) {
@@ -395,39 +428,76 @@ static int kill_tick(pid_t c, struct Killing *k) {
 
 extern char **environ;
 
-// execve of argv[0], looked for on PATH as a shell does when it has no `/`,
-// but with no shell behind it: execvp runs a file with no #! line through
-// /bin/sh (ENOEXEC), and argv here is argv, never a shell. Returns only on
-// failure, with errno: EACCES if any candidate was found but refused, else
-// the last error.
-static void exec_on_path(char **args) {
-  const char *name = args[0];
-  if (strchr(name, '/')) { execve(name, args, environ); return; }
+// Where the folder this process holds is now: 0 when it is at exactly
+// folder, the path the consent gate was shown, else the sentinel saying why
+// not. The path can have been swapped for a symlink since the gate, or the
+// folder moved, so the path is not asked again: the folder itself says where
+// it is. getcwd fails with ENOENT for a folder that has been removed; any
+// other failure says only that where it is could not be read. (A removed
+// folder's link count is not 0 on every filesystem: APFS keeps 2.)
+static int misplaced(const char *root, const char *folder) {
+  char here[PATH_MAX];
+  if (!getcwd(here, sizeof here)) return errno == ENOENT ? kNoFolder : kUnplaced;
+  if (!inside(here, root)) return kOutside;
+  if (strcmp(here, folder) != 0) return kMoved;
+  return 0;
+}
+
+// Finds name on PATH as bash does: the first entry holding a regular file
+// this process may execute, written into full. Returns 0 when found; else
+// EACCES when a regular file of that name was there but may not be run (as
+// bash reports it), else ENOENT. Nothing is executed, so no errno from a
+// failed exec has to be read as "try the next one" or "stop".
+static int find_on_path(const char *name, char *full, size_t size) {
   const char *path = getenv("PATH");
   if (!path) path = "/usr/bin:/bin";
   size_t nlen = strlen(name);
-  int denied = 0, last = ENOENT;
-  const char *p = path;
-  for (;;) {
+  int denied = 0;
+  for (const char *p = path;; ) {
     const char *end = strchr(p, ':');
     size_t dlen = end ? (size_t)(end - p) : strlen(p);
-    char full[4096];
-    // An empty entry is the current folder, as POSIX has it.
-    if (dlen == 0) { if (nlen + 1 > sizeof full) break; memcpy(full, name, nlen + 1); }
-    else {
-      if (dlen + 1 + nlen + 1 > sizeof full) { last = ENAMETOOLONG; goto next; }
-      memcpy(full, p, dlen);
-      full[dlen] = '/';
-      memcpy(full + dlen + 1, name, nlen + 1);
+    // An empty entry is the current folder, as POSIX has it. An entry too
+    // long to make a path from cannot hold the file.
+    if (dlen + 1 + nlen + 1 <= size) {
+      if (dlen == 0) memcpy(full, name, nlen + 1);
+      else { memcpy(full, p, dlen); full[dlen] = '/'; memcpy(full + dlen + 1, name, nlen + 1); }
+      struct stat st;
+      if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+        if (access(full, X_OK) == 0) return 0;
+        // Only EACCES is "there, but may not be run": a file gone since the
+        // stat, or one that could not be read, is passed over as bash does.
+        if (errno == EACCES) denied = 1;
+      }
     }
-    execve(full, args, environ);
-    if (errno == EACCES) denied = 1;
-    else if (errno != ENOENT && errno != ENOTDIR) { last = errno; break; }
-  next:
-    if (!end) break;
+    if (!end) return denied ? EACCES : ENOENT;
     p = end + 1;
   }
-  errno = denied ? EACCES : last;
+}
+
+// execve of args[0], found on PATH by find_on_path when it has no `/`, with
+// no shell behind it: execvp runs a file with no #! line through /bin/sh
+// (ENOEXEC), and argv here is argv, never a shell. There is one execve, so
+// any failure is that file's. It is made only while the folder is at exactly
+// folder, checked after the search, which can stall on a slow mount
+// (automount, NFS, FUSE) long enough for a rename.
+// Returns only on failure: a sentinel from misplaced; kNoInterpreter when the
+// file is still there but execve said ENOENT or ENOTDIR, so what is missing
+// is the interpreter it names, or a folder on that interpreter's path (bash's
+// "bad interpreter"); else the search's or execve's errno.
+static int exec_on_path(char **args, const char *root, const char *folder) {
+  const char *file = args[0];
+  char full[PATH_MAX];
+  int why;
+  if (!strchr(file, '/')) {
+    if ((why = find_on_path(file, full, sizeof full))) return why;
+    file = full;
+  }
+  if ((why = misplaced(root, folder))) return why;
+  execve(file, args, environ);
+  // access() sets errno too: what decides is what execve said.
+  int err = errno;
+  if ((err == ENOENT || err == ENOTDIR) && access(file, F_OK) == 0) return kNoInterpreter;
+  return err;
 }
 
 static void start_custody(struct Killing *k, int subtree) {
@@ -447,7 +517,7 @@ int main(int argc, char **argv) {
     printf("subreaper %d\n", set_subreaper());
     return 0;
   }
-  if (argc < 3) { fprintf(stderr, "usage: doorstop <socket> <command> [args...] | --probe\n"); return 125; }
+  if (argc < 5) { fprintf(stderr, "usage: doorstop <socket> <root> <folder> <command> [args...] | --probe\n"); return 125; }
   close_from(3);  // whatever the host left open beyond stdio is not ours to hold
   s = socket(AF_UNIX, SOCK_STREAM, 0);
   struct sockaddr_un a;
@@ -486,8 +556,9 @@ int main(int argc, char **argv) {
     close(s); close(wake[0]); close(wake[1]); close(ep[0]);
 #ifdef __linux__
     // The doorstop killed from outside takes the command with it (unless
-    // the command changes credentials, which clears this).
-    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    // the command changes credentials, which clears this). Where a sandbox
+    // refuses it, the command does not run without that promise.
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
     if (getppid() != me) _exit(125);
 #endif
     // Ignored dispositions survive exec: give the command the defaults.
@@ -498,8 +569,12 @@ int main(int argc, char **argv) {
     sigaction(SIGPIPE, &dfl, NULL);
     sigaction(SIGCHLD, &dfl, NULL);
     if (setsid() < 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
-    exec_on_path(argv + 2);
-    int e = errno;
+    // Run only in the folder at exactly the path the consent gate was shown
+    // (exec_on_path checks before each attempt). A folder moved while the
+    // command runs is beyond any check made at its start; this one closes the
+    // gap between the gate and each exec attempt, up to the few instructions
+    // from the check to execve.
+    int e = exec_on_path(argv + 4, argv[2], argv[3]);
     (void)!write(ep[1], &e, sizeof e);
     _exit(e == ENOENT ? 127 : 126);
   }
@@ -532,7 +607,12 @@ int main(int argc, char **argv) {
     if (r > 0 && ep_open && p[2].revents) {
       int e;
       ssize_t got = read(ep[0], &e, sizeof e);
-      if (got == (ssize_t)sizeof e) say("execfailed %ld\n", e, 0);
+      if (got == (ssize_t)sizeof e && e == kOutside) say("outside\n", 0, 0);
+      else if (got == (ssize_t)sizeof e && e == kMoved) say("moved\n", 0, 0);
+      else if (got == (ssize_t)sizeof e && e == kNoFolder) say("no-folder\n", 0, 0);
+      else if (got == (ssize_t)sizeof e && e == kNoInterpreter) say("no-interpreter\n", 0, 0);
+      else if (got == (ssize_t)sizeof e && e == kUnplaced) say("unplaced\n", 0, 0);
+      else if (got == (ssize_t)sizeof e) say("execfailed %ld\n", e, 0);
       else if (got == 0) say("running\n", 0, 0);  // EOF: the exec closed it
       if (got >= 0 || errno != EAGAIN) { close(ep[0]); ep_open = 0; }
     }
@@ -595,9 +675,12 @@ int main(int argc, char **argv) {
   }
   // Reap only a command that has ended: one still running here (custody gave
   // up on it, or could not see) must not hold the doorstop in a wait for
-  // ever. It is left to its new parent, and the doorstop says so by 125.
+  // ever. The doorstop says so by 125. On Linux the doorstop's exit kills it
+  // (PDEATHSIG), unless it changed credentials; on macOS it lives on,
+  // orphaned to launchd.
   if (c_live(c) != 0) return 125;
-  int st;
-  while (waitpid(c, &st, 0) < 0 && errno == EINTR) {}
+  int st, r;
+  while ((r = waitpid(c, &st, 0)) < 0 && errno == EINTR) {}
+  if (r != c) return 125;
   return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }

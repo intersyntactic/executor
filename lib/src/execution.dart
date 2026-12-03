@@ -43,9 +43,15 @@ import 'outcome.dart';
 /// and a place, which a verb list does not.
 typedef ConsentGate = Future<bool> Function(ExecRequest request);
 
-/// Exactly what would run.
+/// What would run, and where.
 class ExecRequest {
   final List<String> argv;
+
+  /// The folder the command runs in, as one look before the gate resolved
+  /// it: absolute, with no `.`, `..` or symbolic link in it. The command
+  /// runs in the folder at exactly this path, or not at all. The folder's
+  /// contents, and the program [argv] names, can still change before it
+  /// starts.
   final Directory cwd;
 
   /// There is ONE description of a command here, and it is [argv]: what
@@ -253,8 +259,51 @@ final class _NoProcessGroup extends ExecNotStarted {
       'so a timeout could not kill what it starts ($reason)';
 }
 
-/// The working directory, [folder] as it was given, resolves outside the
-/// tree: by an absolute path, a `..`, or a symbolic link.
+/// The root with its symbolic links resolved, as one look found it: what the
+/// doorstop judges the folder it holds against.
+final class _RealRoot {
+  const _RealRoot._(this.path);
+
+  final String path;
+
+  /// [root] resolved, or null when it cannot be (a loop of links).
+  static _RealRoot? of(Directory root) {
+    try {
+      return _RealRoot._(canonicaliseExisting(root.absolute.path));
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// Whether [folder] is this root or below it, by its path alone: both were
+  /// resolved before the gate, and neither is looked up again here.
+  /// Only `/` ends in a slash once resolved.
+  bool holds(_RealFolder folder) {
+    final below = path.endsWith('/') ? path : '$path/';
+    return folder.path == path || folder.path.startsWith(below);
+  }
+}
+
+/// The working directory with its symbolic links resolved, as one look
+/// before the gate found it: the path the gate is shown, and the only path
+/// the doorstop will run the command at.
+final class _RealFolder {
+  const _RealFolder._(this.path);
+
+  final String path;
+
+  /// [dir] resolved, or null when it cannot be (a loop of links).
+  static _RealFolder? of(Directory dir) {
+    try {
+      return _RealFolder._(canonicaliseExisting(dir.absolute.path));
+    } on FileSystemException {
+      return null;
+    }
+  }
+}
+
+/// The working directory, at [folder], resolves outside the tree: by an
+/// absolute path, a `..`, or a symbolic link.
 final class _OutsideTree extends ExecNotStarted {
   const _OutsideTree(this.folder);
 
@@ -262,6 +311,19 @@ final class _OutsideTree extends ExecNotStarted {
 
   @override
   String get why => '$folder resolves outside the working tree';
+}
+
+/// The working directory was approved at [path], and by the time the command
+/// was to start the folder was somewhere else in the tree: moved, or a folder
+/// on its path swapped for a symbolic link.
+final class _Moved extends ExecNotStarted {
+  const _Moved(this.path);
+
+  final String path;
+
+  @override
+  String get why =>
+      'the working directory is no longer at $path, where it was approved';
 }
 
 /// The working directory, at [path], does not exist.
@@ -285,6 +347,20 @@ final class _NoSuchProgram extends ExecNotStarted {
   String get why => program.contains('/')
       ? 'there is no file $program from the working directory'
       : 'no program named $program is on the PATH';
+}
+
+/// [program] is there, but the interpreter it names (its `#!` line, or a
+/// binary's loader) is not. The doorstop's child says so, from the exec it
+/// made, so nothing here reads the file again to guess why.
+final class _NoInterpreter extends ExecNotStarted {
+  const _NoInterpreter(this.program);
+
+  final String program;
+
+  @override
+  String get why =>
+      '$program is there, but the interpreter it names (its #! line, or a '
+      "binary's loader) is not";
 }
 
 /// The [ConsentGate] said no.
@@ -594,7 +670,8 @@ class Executor {
 
   /// [start] as [run] reports it: a command not started as exit -1, marked
   /// [ExecResult.refused] where the run was refused rather than impossible,
-  /// and a program that is not there as exit 127, as a shell reports it.
+  /// and a program that is not there as exit 127, as a shell reports it (126
+  /// when it is there but its interpreter is not, as /bin/sh reports it).
   static ExecResult _asResult(ExecStart start) {
     final ExecNotStarted notRun;
     switch (start) {
@@ -604,8 +681,12 @@ class Executor {
         notRun = start;
     }
     final (exitCode, refused) = switch (notRun) {
-      _NoCommand() || _OutsideTree() || _NotApproved() => (-1, true),
+      _NoCommand() ||
+      _OutsideTree() ||
+      _Moved() ||
+      _NotApproved() => (-1, true),
       _NoSuchProgram() => (127, false),
+      _NoInterpreter() => (126, false),
       _NoProcessGroup() ||
       _NoSuchFolder() ||
       _KilledBeforeStart() ||
@@ -620,7 +701,7 @@ class Executor {
   }
 
   Future<ExecStart> _start(
-    List<String> argv, {
+    List<String> given, {
     required String? workingSubdir,
     required Duration? quiet,
     required ExecTaps taps,
@@ -634,6 +715,9 @@ class Executor {
     Completer<void>? killAsked,
     int? maxOutputBytes,
   }) async {
+    // A copy, taken before the gate: what runs is what was approved, even if
+    // the caller changes its list while a person is deciding.
+    final argv = List<String>.unmodifiable(given);
     if (argv.isEmpty || argv.first.trim().isEmpty) return const _NoCommand();
 
     // An ABSOLUTE directory is taken as given, and still has to be inside the
@@ -644,6 +728,13 @@ class Executor {
         : workingSubdir.startsWith('/')
         ? Directory(workingSubdir)
         : Directory('${root.path}/$workingSubdir');
+    // The root, resolved once and before any wait: the doorstop later judges
+    // the folder it holds against this, and a root resolved again after a
+    // wait (the install, the gate) would follow a root swapped during it.
+    final realRoot = _RealRoot.of(root);
+    if (realRoot == null) {
+      return _CouldNotStart('the root ${root.path} could not be resolved');
+    }
     final String doorstop;
     switch (await containment()) {
       case Doorstop(:final path):
@@ -651,20 +742,30 @@ class Executor {
       case NoProcessGroup(:final reason):
         return _NoProcessGroup(reason);
     }
-    if (!isInsideTree(root, cwd.absolute.path)) {
-      return _OutsideTree(workingSubdir ?? '');
+    // The folder, resolved once: the gate is shown this path, and the
+    // doorstop runs the command in the folder at exactly this path or not at
+    // all. Judged inside the tree here so a person is not asked to approve a
+    // command the doorstop would refuse; the doorstop's check, on the folder
+    // itself, is the one that decides.
+    final folder = _RealFolder.of(cwd);
+    if (folder == null) {
+      return _CouldNotStart(
+        'the working directory ${cwd.path} could not be resolved',
+      );
     }
-    // Asked before the gate, so nobody is asked to approve a program that
-    // is not there. Not the last word: one removed after this is still
-    // reported as missing, by the doorstop's failed exec. The folder first,
+    if (!realRoot.holds(folder)) return _OutsideTree(cwd.path);
+    // Asked before the gate, so nobody is asked to approve a program with no
+    // file at all. Not the last word: the doorstop's search wants a file it
+    // may execute, so one that may not be run is reported as permission
+    // denied, and one removed after this as missing. The folder first,
     // because a relative program is looked for from it.
-    if (!cwd.existsSync()) return _NoSuchFolder(cwd.path);
+    if (!Directory(folder.path).existsSync()) return _NoSuchFolder(cwd.path);
     final path = childPath();
-    if (!_onPath(argv.first, path, from: cwd.path)) {
+    if (!_onPath(argv.first, path, from: folder.path)) {
       return _NoSuchProgram(argv.first);
     }
 
-    final request = ExecRequest(argv: argv, cwd: cwd);
+    final request = ExecRequest(argv: argv, cwd: Directory(folder.path));
     // The gate is asked before [start] returns, so no kill can come before
     // it; one can come while it is waited for, since a person can take a
     // while to answer.
@@ -683,7 +784,7 @@ class Executor {
     final Process proc;
     final DoorstopLink link;
     final int pid;
-    switch (await _startUnder(doorstop, argv, cwd, path)) {
+    switch (await _startUnder(doorstop, realRoot, argv, folder, path)) {
       case _NotLaunched(:final why):
         return why;
       case _Launched(proc: final p, link: final l, pid: final c):
@@ -874,11 +975,14 @@ class Executor {
   }
 
   /// Starts [argv] under the [doorstop], in [cwd] with [path] as its PATH,
-  /// and waits until the doorstop has said whether the exec succeeded.
+  /// refused by the doorstop unless the folder it holds is at exactly
+  /// [cwd]'s path (and so in [realRoot]), and waits until the doorstop has
+  /// said whether the exec succeeded.
   Future<_Launch> _startUnder(
     String doorstop,
+    _RealRoot realRoot,
     List<String> argv,
-    Directory cwd,
+    _RealFolder cwd,
     String path,
   ) async {
     // A folder of this process's own (0700), so nobody else can connect.
@@ -905,11 +1009,12 @@ class Executor {
     try {
       proc = await Process.start(
         doorstop,
-        [socketPath, ...argv],
+        [socketPath, realRoot.path, cwd.path, ...argv],
         workingDirectory: cwd.path,
         // PWD too: a shell sets it from the directory it starts in, and a
         // command exec'd directly would otherwise inherit this process's.
-        environment: {'PATH': path, 'PWD': _pwd(cwd)},
+        // The resolved path, which the doorstop requires getcwd to equal.
+        environment: {'PATH': path, 'PWD': cwd.path},
         runInShell: false, // argv is argv, and there is no other way in
       );
     } on ProcessException catch (e) {
@@ -919,7 +1024,7 @@ class Executor {
       // missing (one removed since it was looked for); the OS does not say
       // which. Say which one it was.
       return _NotLaunched(
-        cwd.existsSync()
+        Directory(cwd.path).existsSync()
             ? _CouldNotStart('${e.message}: ${argv.first}')
             : _NoSuchFolder(cwd.path),
       );
@@ -970,6 +1075,31 @@ class Executor {
               ? _NoSuchProgram(argv.first)
               : _CouldNotStart('${_errnoText(errno)}: ${argv.first}'),
         );
+      case DoorstopOutsideRoot():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(_OutsideTree(cwd.path));
+      case DoorstopMoved():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(_Moved(cwd.path));
+      case DoorstopNoFolder():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(_NoSuchFolder(cwd.path));
+      case DoorstopUnplaced():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(
+          _CouldNotStart(
+            'where the working directory ${cwd.path} is could not be read, '
+            'so it could not be judged inside the tree',
+          ),
+        );
+      case DoorstopNoInterpreter():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(_NoInterpreter(argv.first));
       case DoorstopExecRan():
         return _Launched(proc: proc, link: link, pid: started.pid);
     }
@@ -1209,20 +1339,14 @@ final class _Capture {
   }
 }
 
-/// [dir] as a shell's PWD would name it: absolute, with `.` and `..` folded
-/// away, and symlinks kept as they are.
-String _pwd(Directory dir) {
-  final p = dir.absolute.uri.normalizePath().toFilePath();
-  return p.length > 1 && p.endsWith('/') ? p.substring(0, p.length - 1) : p;
-}
-
 /// Whether [executable] names a file: itself when it has a `/`, else in one
-/// of [path]'s directories. A relative name or directory is read from
-/// [from], the directory the command starts in, when it is given, as the exec
-/// that starts it reads one; else from this process's. An empty entry is the
-/// current folder, as POSIX has it and as the doorstop's own search reads it.
-bool _onPath(String executable, String path, {String? from}) {
-  String at(String p) => from == null || p.startsWith('/') ? p : '$from/$p';
+/// of [path]'s directories. Whether the file may be executed is left to the
+/// doorstop, which asks as the process that will run it. A relative name or
+/// directory is read from [from], the directory the command starts in, as
+/// the exec that starts it reads one. An empty entry is the current folder,
+/// as POSIX has it and as the doorstop's own search reads it.
+bool _onPath(String executable, String path, {required String from}) {
+  String at(String p) => p.startsWith('/') ? p : '$from/$p';
   if (executable.contains('/')) return File(at(executable)).existsSync();
   return path
       .split(':')

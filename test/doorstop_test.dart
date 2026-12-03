@@ -11,7 +11,7 @@ import 'dart:io';
 
 import 'package:is_executor/is_executor.dart';
 import 'package:is_executor/src/doorstop.dart'
-    show DoorstopSays, installDoorstopIn;
+    show DoorstopLeftovers, DoorstopSays, installDoorstopIn;
 import 'package:test/test.dart';
 
 import 'support/run_reporting_lines.dart';
@@ -104,6 +104,135 @@ void main() {
       contains('not a program this system can run'),
     );
     expect(File('${tree.path}/marker').existsSync(), isFalse);
+  });
+
+  test(
+    'a script whose interpreter is missing says so, not "no file"',
+    () async {
+      final script = File('${tree.path}/orphan')
+        ..writeAsStringSync('#!/no/such/interpreter\necho ran\n');
+      expect(Process.runSync('chmod', ['+x', script.path]).exitCode, 0);
+      final start = await executor().start([
+        './orphan',
+      ], taps: ExecTaps.none).result;
+      expect(start, isA<ExecNotStarted>());
+      final why = (start as ExecNotStarted).why;
+      expect(why, contains('is there, but the interpreter'));
+      expect(why, isNot(contains('no file')));
+      final r = await executor().run(['./orphan'], taps: ExecTaps.none);
+      expect(r.exitCode, 126);
+    },
+  );
+
+  test('a #! line ending in CR names an interpreter with the CR', () async {
+    // The kernel looks for "/bin/sh\r", which is not there; /bin/sh is.
+    final script = File('${tree.path}/crlf')
+      ..writeAsStringSync('#!/bin/sh\r\necho ran\r\n');
+    expect(Process.runSync('chmod', ['+x', script.path]).exitCode, 0);
+    final start = await executor().start([
+      './crlf',
+    ], taps: ExecTaps.none).result;
+    expect(
+      (start as ExecNotStarted).why,
+      contains('is there, but the interpreter'),
+    );
+  });
+
+  test('a bare name stops at the first file on PATH, as the check found '
+      'it, even when its interpreter is missing', () async {
+    final first = Directory('${tree.path}/first')..createSync();
+    final second = Directory('${tree.path}/second')..createSync();
+    for (final (dir, body) in [
+      (first, '#!/no/such/interpreter\necho first\n'),
+      (second, '#!/bin/sh\necho second\n'),
+    ]) {
+      final f = File('${dir.path}/tool')..writeAsStringSync(body);
+      expect(Process.runSync('chmod', ['+x', f.path]).exitCode, 0);
+    }
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.stdout, isNot(contains('second')));
+    expect(r.exitCode, 126, reason: r.stderr);
+  });
+
+  test('a bare name stops at the first file on PATH when its #! line runs '
+      'through a file, not a folder', () async {
+    final first = Directory('${tree.path}/first')..createSync();
+    final second = Directory('${tree.path}/second')..createSync();
+    // /etc/hosts is a file, so the kernel answers ENOTDIR, not ENOENT.
+    for (final (dir, body) in [
+      (first, '#!/etc/hosts/python\necho first\n'),
+      (second, '#!/bin/sh\necho second\n'),
+    ]) {
+      final f = File('${dir.path}/tool')..writeAsStringSync(body);
+      expect(Process.runSync('chmod', ['+x', f.path]).exitCode, 0);
+    }
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.stdout, isNot(contains('second')));
+    expect(r.exitCode, 126, reason: r.stderr);
+    expect(r.stderr, contains('is there, but the interpreter'));
+  });
+
+  test('a bare name stops at the first file on PATH when its interpreter '
+      'may not be run', () async {
+    final first = Directory('${tree.path}/first')..createSync();
+    final second = Directory('${tree.path}/second')..createSync();
+    // There, but not executable: execve answers EACCES for the script.
+    final interpreter = File('${tree.path}/interpreter')
+      ..writeAsStringSync('#!/bin/sh\n');
+    for (final (dir, body) in [
+      (first, '#!${interpreter.path}\necho first\n'),
+      (second, '#!/bin/sh\necho second\n'),
+    ]) {
+      final f = File('${dir.path}/tool')..writeAsStringSync(body);
+      expect(Process.runSync('chmod', ['+x', f.path]).exitCode, 0);
+    }
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.stdout, isNot(contains('second')));
+    expect(r.stderr, contains('permission denied'));
+  });
+
+  test('a bare name passes over a folder and a file that may not be run, '
+      'to the first program on PATH', () async {
+    final folder = Directory('${tree.path}/a')..createSync();
+    Directory('${folder.path}/tool').createSync();
+    final plain = Directory('${tree.path}/b')..createSync();
+    File('${plain.path}/tool').writeAsStringSync('#!/bin/sh\necho plain\n');
+    final program = Directory('${tree.path}/c')..createSync();
+    final f = File('${program.path}/tool')
+      ..writeAsStringSync('#!/bin/sh\necho program\n');
+    expect(Process.runSync('chmod', ['+x', f.path]).exitCode, 0);
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () =>
+          '${folder.path}:${plain.path}:${program.path}:/usr/bin:/bin',
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.exitCode, 0, reason: r.stderr);
+    expect(r.stdout, 'program\n');
+  });
+
+  test('a bare name found only as a file that may not be run is permission '
+      'denied, not missing', () async {
+    final only = Directory('${tree.path}/only')..createSync();
+    File('${only.path}/tool').writeAsStringSync('#!/bin/sh\necho ran\n');
+    final start = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => '${only.path}:/usr/bin:/bin',
+    ).start(['tool'], taps: ExecTaps.none).result;
+    expect((start as ExecNotStarted).why, contains('permission denied'));
   });
 
   test('a kill says what it left: nothing, as far as could be seen', () async {
@@ -219,6 +348,15 @@ void main() {
       expect(c, isA<NoProcessGroup>());
     });
 
+    test('a refused install leaves no folder behind', () async {
+      // Another OS's build is written and chmodded, then fails to run.
+      final foreign = Platform.isMacOS ? Abi.linuxX64 : Abi.macosArm64;
+      for (var i = 0; i < 3; i++) {
+        expect(await installDoorstopIn(tree, foreign), isA<NoProcessGroup>());
+      }
+      expect(tree.listSync(), isEmpty);
+    });
+
     test(
       'each install is a folder of its own, 0700, nobody else can write',
       () async {
@@ -249,6 +387,11 @@ void main() {
       expect(DoorstopSays.parse('started 12 subreaper 1'), isNotNull);
       expect(DoorstopSays.parse('running'), isNotNull);
       expect(DoorstopSays.parse('execfailed 2'), isNotNull);
+      expect(DoorstopSays.parse('outside'), isNotNull);
+      expect(DoorstopSays.parse('moved'), isNotNull);
+      expect(DoorstopSays.parse('no-folder'), isNotNull);
+      expect(DoorstopSays.parse('unplaced'), isNotNull);
+      expect(DoorstopSays.parse('no-interpreter'), isNotNull);
       expect(DoorstopSays.parse('exited 0'), isNotNull);
       expect(DoorstopSays.parse('signalled 9'), isNotNull);
       expect(DoorstopSays.parse('none-seen'), isNotNull);
@@ -256,6 +399,14 @@ void main() {
       expect(DoorstopSays.parse('unknown'), isNotNull);
       expect(DoorstopSays.parse('leftovers group 1 adopted -1'), isNotNull);
       expect(DoorstopSays.parse('leftovers unknown'), isNotNull);
+    });
+
+    test('a negative group count is an answer: not seen', () {
+      // Unread, it would leave the leftovers question waiting out killWait.
+      expect(
+        DoorstopSays.parse('leftovers group -1 adopted 0'),
+        isA<DoorstopLeftovers>().having((l) => l.leftovers, 'leftovers', null),
+      );
     });
 
     test('anything else is not', () {

@@ -11,7 +11,8 @@
   command's group, where before it left the command running in a session of
   its own. On Linux it also kills a daemon the command started that left the
   group (the doorstop is its subreaper). On Linux, the doorstop killed from
-  outside takes the command with it.
+  outside takes the command with it; where a sandbox refuses that, the
+  command is not run.
 - `ExecResult.termination`, a sealed `Termination` (`Exited`, `Signalled`,
   `TerminationUnknown`): how the command ended. A death by SIGHUP was -1,
   the same as "no exit code"; it is now `Signalled(1)`, and `forModel` says
@@ -38,6 +39,34 @@
   are removed; `ExecTimer.answer` is new. A missing program is still refused
   before the consent gate is asked; one removed after that check is reported
   as missing too, from the failed exec.
+- The working directory is resolved once, before the consent gate, and
+  `ExecRequest.cwd` is that path: absolute, with no `.`, `..` or symbolic
+  link in it. The command runs in the folder at exactly that path or not at
+  all: the doorstop, from inside the folder, just before the exec, requires
+  the folder to be there. A working folder, or the root itself, swapped for
+  a link out of the tree while a person decides is refused as outside the
+  tree; one moved elsewhere in the tree, as no longer where it was approved.
+  Nothing runs in either case. A different folder put at exactly the
+  approved path is run: a path is what the gate approves, and the folder's
+  contents could change just as well. `PWD` is that resolved path. A folder
+  moved while the command runs is beyond any check made at its start.
+- What runs is the argv that was approved: it is copied before the consent
+  gate, so a caller changing its list while a person decides changes
+  nothing.
+- A program whose file is there but whose interpreter is not (its `#!`
+  line, a `#!` line ending in CR, or a binary's loader) says so, as the
+  doorstop's own exec found it (exit 126 from `run`, as `/bin/sh` has it),
+  not that there is no such file. A bare name is looked for on PATH as bash
+  does: the first regular file that may be executed, passing over folders
+  and files that may not be, then one exec. So it stops at that file, rather
+  than running a later program of the same name, whether its interpreter is
+  missing ("bad interpreter") or may not be run (permission denied). Found
+  only as files that may not be run, it is permission denied, not missing.
+- The folder removed between the start and the exec is reported as a
+  missing working directory, not a missing program; one whose place could
+  not be read (a path too deep, an ancestor not searchable), or a root that
+  cannot be resolved, as a command that could not start, not as one outside
+  the tree.
 
 ## 0.3.0
 

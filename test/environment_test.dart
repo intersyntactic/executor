@@ -38,14 +38,16 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('executor_pwd_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final seen = await envOf(Executor(root: dir, consent: (_) async => true));
-    expect(seen['PWD'], dir.path);
+    // Resolved, as the doorstop requires the folder to be found: the temp
+    // folder is behind a symbolic link on macOS.
+    expect(seen['PWD'], dir.resolveSymbolicLinksSync());
   });
 
   test('PWD is absolute when the root is relative', () async {
     final seen = await envOf(
       Executor(root: Directory('.'), consent: (_) async => true),
     );
-    expect(seen['PWD'], Directory.current.absolute.path);
+    expect(seen['PWD'], Directory.current.resolveSymbolicLinksSync());
   });
 
   test('PATH is the one childPath gives, read at each start', () async {

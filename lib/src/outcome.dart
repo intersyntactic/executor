@@ -58,7 +58,10 @@ final class NoneSeen extends Cleanup {
 
 /// [stillRunning] processes in the group outlived the kill (one blocked in
 /// the kernel, or one that changed user). Its doorstop goes on killing them
-/// after the run has returned, until none is seen.
+/// after the run has returned, until none is seen, or for a minute if it
+/// cannot see. If it gives up while the command itself still runs, on Linux
+/// its exit kills the command (unless the command changed user); on macOS
+/// the command lives on.
 final class Incomplete extends Cleanup {
   const Incomplete(this.stillRunning);
 
