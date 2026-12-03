@@ -392,6 +392,7 @@ void main() {
       expect(DoorstopSays.parse('no-folder'), isNotNull);
       expect(DoorstopSays.parse('unplaced'), isNotNull);
       expect(DoorstopSays.parse('no-interpreter'), isNotNull);
+      expect(DoorstopSays.parse('no-death-signal'), isNotNull);
       expect(DoorstopSays.parse('exited 0'), isNotNull);
       expect(DoorstopSays.parse('signalled 9'), isNotNull);
       expect(DoorstopSays.parse('none-seen'), isNotNull);

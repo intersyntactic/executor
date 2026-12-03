@@ -12,7 +12,7 @@
   its own. On Linux it also kills a daemon the command started that left the
   group (the doorstop is its subreaper). On Linux, the doorstop killed from
   outside takes the command with it; where a sandbox refuses that, the
-  command is not run.
+  command is not run, and the reason says the sandbox refused it.
 - `ExecResult.termination`, a sealed `Termination` (`Exited`, `Signalled`,
   `TerminationUnknown`): how the command ended. A death by SIGHUP was -1,
   the same as "no exit code"; it is now `Signalled(1)`, and `forModel` says

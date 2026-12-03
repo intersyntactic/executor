@@ -143,6 +143,7 @@ sealed class DoorstopSays {
     ['no-folder'] => const DoorstopNoFolder(),
     ['unplaced'] => const DoorstopUnplaced(),
     ['no-interpreter'] => const DoorstopNoInterpreter(),
+    ['no-death-signal'] => const DoorstopNoDeathSignal(),
     ['exited', final c] => _withInt(c, (c) => DoorstopEnded(Exited(c))),
     ['signalled', final s] => _withInt(s, (s) => DoorstopEnded(Signalled(s))),
     ['none-seen'] => const DoorstopKillAnswer(NoneSeen()),
@@ -183,7 +184,7 @@ final class DoorstopStarted extends DoorstopSays {
 
 /// How the exec went: [DoorstopExecRan], [DoorstopExecFailed],
 /// [DoorstopOutsideRoot], [DoorstopMoved], [DoorstopNoFolder],
-/// [DoorstopUnplaced] or [DoorstopNoInterpreter].
+/// [DoorstopUnplaced], [DoorstopNoInterpreter] or [DoorstopNoDeathSignal].
 sealed class DoorstopExec extends DoorstopSays {
   const DoorstopExec();
 }
@@ -227,6 +228,13 @@ final class DoorstopUnplaced extends DoorstopExec {
 /// `#!` line, or a binary's loader) is not.
 final class DoorstopNoInterpreter extends DoorstopExec {
   const DoorstopNoInterpreter();
+}
+
+/// Not run (Linux): the command could not be set to die with the doorstop,
+/// because a sandbox refused it, so a killed doorstop would have left it
+/// running.
+final class DoorstopNoDeathSignal extends DoorstopExec {
+  const DoorstopNoDeathSignal();
 }
 
 /// The command ended, [how]. Read without reaping it.

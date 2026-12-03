@@ -259,6 +259,18 @@ final class _NoProcessGroup extends ExecNotStarted {
       'so a timeout could not kill what it starts ($reason)';
 }
 
+/// On Linux, the command could not be set to die with the doorstop (a
+/// sandbox refused it), so it was not run: a killed doorstop would have left
+/// it running.
+final class _NoDeathSignal extends ExecNotStarted {
+  const _NoDeathSignal();
+
+  @override
+  String get why =>
+      'not run: a sandbox would not let the command be set to die with its '
+      'parent, so it could outlive the run';
+}
+
 /// The root with its symbolic links resolved, as one look found it: what the
 /// doorstop judges the folder it holds against.
 final class _RealRoot {
@@ -688,6 +700,7 @@ class Executor {
       _NoSuchProgram() => (127, false),
       _NoInterpreter() => (126, false),
       _NoProcessGroup() ||
+      _NoDeathSignal() ||
       _NoSuchFolder() ||
       _KilledBeforeStart() ||
       _CouldNotStart() => (-1, false),
@@ -1100,6 +1113,10 @@ class Executor {
         link.release();
         _letGoOf(proc);
         return _NotLaunched(_NoInterpreter(argv.first));
+      case DoorstopNoDeathSignal():
+        link.release();
+        _letGoOf(proc);
+        return _NotLaunched(const _NoDeathSignal());
       case DoorstopExecRan():
         return _Launched(proc: proc, link: link, pid: started.pid);
     }
