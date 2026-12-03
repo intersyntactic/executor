@@ -13,8 +13,9 @@
   group (the doorstop is its subreaper). On Linux, the doorstop killed from
   outside takes the command with it. Where a sandbox refuses that, the
   doorstop's probe says so when it is installed, and commands are refused
-  with that reason before any consent gate is asked; a refusal that only
-  shows at the exec is reported the same way, not as the program failing.
+  with that reason before any consent gate is asked. A refusal that only
+  shows at the exec (a sandbox tightened after the install) is reported as
+  the sandbox refusing it, not as the program failing.
 - `ExecResult.termination`, a sealed `Termination` (`Exited`, `Signalled`,
   `TerminationUnknown`): how the command ended. A death by SIGHUP was -1,
   the same as "no exit code"; it is now `Signalled(1)`, and `forModel` says

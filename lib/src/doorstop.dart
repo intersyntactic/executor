@@ -34,8 +34,8 @@ final class Doorstop extends ProcessContainment {
   final bool adoptsOrphans;
 }
 
-/// No command can be run here as the leader of a process group of its own,
-/// so a timeout could not kill what it starts, for [reason].
+/// No command can be run under the doorstop here, for [reason], so nothing
+/// would make a timeout, a kill or this process dying end what it starts.
 final class NoProcessGroup extends ProcessContainment {
   const NoProcessGroup(this.reason);
 
@@ -81,7 +81,11 @@ Future<ProcessContainment> installDoorstopIn(Directory root, Abi abi) async {
   }
   ProcessContainment? installed;
   try {
-    return installed = await _installInto(folder, build.base64);
+    return installed = await _installInto(
+      folder,
+      build.base64,
+      linux: abi == Abi.linuxX64 || abi == Abi.linuxArm64,
+    );
   } finally {
     // Kept only for a doorstop: a refusal is not kept, so each one, or a
     // throw, would otherwise leave a folder.
@@ -95,7 +99,13 @@ Future<ProcessContainment> installDoorstopIn(Directory root, Abi abi) async {
   }
 }
 
-Future<ProcessContainment> _installInto(Directory folder, String bytes) async {
+/// [linux]: the build is for Linux, whose probe also answers whether the
+/// death signal is refused.
+Future<ProcessContainment> _installInto(
+  Directory folder,
+  String bytes, {
+  required bool linux,
+}) async {
   try {
     final file = File('${folder.path}/doorstop');
     await file.writeAsBytes(base64.decode(bytes), flush: true);
@@ -112,16 +122,21 @@ Future<ProcessContainment> _installInto(Directory folder, String bytes) async {
     }
     // cast-ok: Process.run decodes stdout to a String
     final said = (probe.stdout as String).trim();
-    // wire-ok: the probe's one line, read once here
-    return switch (said.split(' ')) {
-      ['subreaper', '0' || '1', 'deathsignal', '0'] => const NoProcessGroup(
-        'a sandbox would not let a command be set to die with its parent, '
-        'so a killed doorstop would leave it running',
-      ),
-      ['subreaper', '1'] || ['subreaper', '1', 'deathsignal', '1'] =>
-        Doorstop._(file.path, adoptsOrphans: true),
-      ['subreaper', '0'] || ['subreaper', '0', 'deathsignal', '1'] =>
-        Doorstop._(file.path, adoptsOrphans: false),
+    // wire-ok: the probe's one line, read once here. A Linux build must
+    // answer the death signal; any other build has none to answer.
+    return switch ((linux, said.split(' '))) {
+      (true, ['subreaper', '0' || '1', 'deathsignal', '0']) =>
+        const NoProcessGroup(
+          'a sandbox would not let a command be set to die with its parent, '
+          'so a killed doorstop would leave it running',
+        ),
+      (true, ['subreaper', '1', 'deathsignal', '1']) ||
+      (false, ['subreaper', '1']) => Doorstop._(file.path, adoptsOrphans: true),
+      (true, ['subreaper', '0', 'deathsignal', '1']) ||
+      (
+        false,
+        ['subreaper', '0'],
+      ) => Doorstop._(file.path, adoptsOrphans: false),
       _ => NoProcessGroup(
         'the doorstop at ${file.path} answered its probe with "$said", '
         'which this library does not read',

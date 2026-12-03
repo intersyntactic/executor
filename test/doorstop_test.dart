@@ -434,13 +434,19 @@ void main() {
     });
 
     test('every line in the C source is read', () {
-      // Each say("...") in native/doorstop.c, its numbers filled in: a line
-      // renamed there, or added, and not here, is caught without a sandbox.
-      final source = File('native/doorstop.c').readAsStringSync();
-      final lines = RegExp(r'say\("([^"\\]*)\\n"')
-          .allMatches(source)
-          .map((m) => m.group(1)!.replaceAll('%ld', '1'))
-          .toSet();
+      // Every "...\n" literal on a line that calls say( in
+      // native/doorstop.c (both arms of a ?: too), its numbers filled in: a
+      // line renamed there, or added, and not here, is caught without a
+      // sandbox.
+      final calls = File('native/doorstop.c')
+          .readAsLinesSync()
+          .where((l) => l.contains('say('));
+      final lines = {
+        for (final call in calls)
+          for (final m in RegExp(r'"([^"\\]*)\\n"').allMatches(call))
+            m.group(1)!.replaceAll('%ld', '1'),
+      };
+      expect(lines, containsAll(['exited 1', 'signalled 1']));
       expect(lines.length, greaterThan(12), reason: 'the pattern found $lines');
       for (final line in lines) {
         expect(DoorstopSays.parse(line), isNotNull, reason: line);

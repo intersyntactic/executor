@@ -246,8 +246,7 @@ final class _NoCommand extends ExecNotStarted {
   String get why => 'no command given';
 }
 
-/// This host can start no command as the leader of a process group of its
-/// own, so a timeout could not kill what the command starts.
+/// This host can start no command under the doorstop, for [reason].
 final class _NoProcessGroup extends ExecNotStarted {
   const _NoProcessGroup(this.reason);
 
@@ -255,8 +254,9 @@ final class _NoProcessGroup extends ExecNotStarted {
 
   @override
   String get why =>
-      'not run: the command could not be put in a process group of its own, '
-      'so a timeout could not kill what it starts ($reason)';
+      'not run: the command could not be started under the doorstop, which '
+      'is what ends everything it starts on a timeout, a kill or this '
+      "process's death ($reason)";
 }
 
 /// On Linux, the command could not be set to die with the doorstop (a
