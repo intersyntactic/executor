@@ -1,6 +1,7 @@
-/// What a person approving a command is shown: its argv exactly, with every
-/// argument outside a plain set of characters quoted, so no argument can
-/// forge the prompt around it or hide as two, or as none.
+/// What a person approving a command is shown: the folder it runs in, always
+/// quoted, then its argv exactly, with every argument outside a plain set of
+/// characters quoted, so no argument can forge the prompt around it or hide
+/// as two, or as none.
 library;
 
 import 'dart:io';
@@ -8,10 +9,40 @@ import 'dart:io';
 import 'package:is_executor/is_executor.dart';
 import 'package:test/test.dart';
 
-String _display(List<String> argv) =>
-    ExecRequest(argv: argv, cwd: Directory.systemTemp).display;
+/// The argv part alone, after the folder, which these tests fix.
+String _display(List<String> argv) {
+  final shown = ExecRequest(argv: argv, cwd: Directory('/w')).display;
+  expect(shown, startsWith('in "/w": '));
+  return shown.substring('in "/w": '.length);
+}
 
 void main() {
+  test('the folder comes first, quoted', () {
+    expect(
+      ExecRequest(
+        argv: ['rm', '-rf', 'build'],
+        cwd: Directory('/repo'),
+      ).display,
+      'in "/repo": rm -rf build',
+    );
+  });
+
+  test('a folder with a space or a colon ends where its quote ends', () {
+    expect(
+      ExecRequest(argv: ['ls'], cwd: Directory('/my repo: x')).display,
+      'in "/my repo: x": ls',
+    );
+  });
+
+  test('a folder with a newline or a quote cannot forge the prompt', () {
+    final shown = ExecRequest(
+      argv: ['ls'],
+      cwd: Directory('/a\nRun this? [y/N] y"b'),
+    ).display;
+    expect(shown, isNot(contains('\n')));
+    expect(shown, r'in "/a\nRun this? [y/N] y\"b": ls');
+  });
+
   test('plain arguments are shown as they are', () {
     expect(
       _display(['git', 'log', '--format=%h', 'a/b.dart', 'x@y:1,2+3']),
@@ -33,8 +64,48 @@ void main() {
     expect(_display(['a\rb', 'c\td']), r'"a\rb" "c\td"');
   });
 
-  test('a no-break space is quoted, so it cannot read as two arguments', () {
-    expect(_display(['rm', 'a b']), 'rm "a b"');
+  test('a no-break space is escaped, so it cannot read as two arguments', () {
+    expect(_display(['rm', 'a${_c(0xa0)}b']), 'rm "a${_esc('00a0')}b"');
+  });
+
+  test(
+    'a right-to-left override is escaped, so it cannot reorder the line',
+    () {
+      expect(_display(['rm', 'a${_c(0x202e)}b']), 'rm "a${_esc('202e')}b"');
+    },
+  );
+
+  test('line separators, DEL and next-line are escaped', () {
+    expect(
+      _display([
+        for (final c in [0x2028, 0x2029, 0x7f, 0x85]) 'x${_c(c)}y',
+      ]),
+      [
+        for (final h in ['2028', '2029', '007f', '0085']) '"x${_esc(h)}y"',
+      ].join(' '),
+    );
+  });
+
+  test('an invisible character is escaped, so it cannot hide', () {
+    expect(
+      _display(['a${_c(0x200b)}b', 'a${_c(0xfeff)}b']),
+      '"a${_esc('200b')}b" "a${_esc('feff')}b"',
+    );
+  });
+
+  test('a format character beyond the first plane is escaped whole', () {
+    expect(_display(['a${_c(0xe0041)}b']), '"a${_esc('{e0041}')}b"');
+  });
+
+  test('a letter outside ASCII is quoted but shown as itself', () {
+    expect(_display(['cat', 'caf${_c(0xe9)}']), 'cat "caf${_c(0xe9)}"');
+  });
+
+  test('the folder is escaped as the arguments are', () {
+    expect(
+      ExecRequest(argv: ['ls'], cwd: Directory('/a${_c(0x202e)}b')).display,
+      'in "/a${_esc('202e')}b": ls',
+    );
   });
 
   test('an empty argument is shown, not invisible', () {
@@ -45,3 +116,10 @@ void main() {
     expect(_display(['echo', r'$(whoami)', 'a;b']), r'echo "$(whoami)" "a;b"');
   });
 }
+
+/// The character [code], kept out of this file's source so none of them
+/// sits unseen in a literal.
+String _c(int code) => String.fromCharCode(code);
+
+/// How display escapes a character: a backslash, `u`, then [hex].
+String _esc(String hex) => '${r'\'}u$hex';

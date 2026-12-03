@@ -1,3 +1,16 @@
+## 0.4.1
+
+- `ExecRequest.display` (and `toString`) shows the folder the command runs
+  in, always quoted, before its argv: `in "/path/to/folder": git status`.
+  The gate approves a command at that exact folder, so a person asked to
+  approve it is shown where it runs.
+- `display` escapes, inside quotes, every character a terminal may act on
+  or not draw: controls such as DEL and next-line, format characters such as
+  a right-to-left override (which could reorder the rest of the line) or a
+  zero-width space, line and paragraph separators, and every space but the
+  plain one. Before, these were shown raw. Letters outside ASCII are still
+  shown as themselves.
+
 ## 0.4.0
 
 - Every command starts under the command parent (`native/command_parent.c`), its
