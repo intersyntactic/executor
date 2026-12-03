@@ -38,7 +38,7 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('executor_pwd_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final seen = await envOf(Executor(root: dir, consent: (_) async => true));
-    // Resolved, as the doorstop requires the folder to be found: the temp
+    // Resolved, as the command parent requires the folder to be found: the temp
     // folder is behind a symbolic link on macOS.
     expect(seen['PWD'], dir.resolveSymbolicLinksSync());
   });

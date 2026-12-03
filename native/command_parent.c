@@ -1,23 +1,23 @@
-// doorstop: the parent of a command is_executor runs.
+// command_parent: the parent of a command is_executor runs.
 //
-//   doorstop <socket> <root> <folder> <command> [args...]
+//   command_parent <socket> <root> <folder> <command> [args...]
 //                                 run the command for the host, refusing it
 //                                 unless the folder it starts in is at
 //                                 exactly <folder>, the path the consent
 //                                 gate was shown (both <root> and <folder>
 //                                 are paths with no symlinks)
-//   doorstop --probe              exit 0, printing `subreaper <0|1>`, and on
+//   command_parent --probe        exit 0, printing `subreaper <0|1>`, and on
 //                                 Linux ` deathsignal <0|1>` after it
 //
-// The doorstop holds the command unreaped after it exits, so the command's
-// pid and process group cannot be reused, and it is the only process that
-// signals them. The host (is_executor, in Dart) never signals anything; it
-// asks over a unix socket.
+// The command parent holds the command unreaped after it exits, so the
+// command's pid and process group cannot be reused, and it is the only process
+// that signals them. The host (is_executor, in Dart) never signals anything;
+// it asks over a unix socket.
 //
 // Protocol: one line per message, tagged; no order is promised between tags
 // except that started comes first, and running or execfailed comes before
 // any exited or signalled line.
-//   doorstop -> host:
+//   command parent -> host:
 //     started <pid> subreaper <0|1>
 //     running | execfailed <errno> | outside | moved | no-folder | unplaced
 //       | no-interpreter | no-death-signal
@@ -26,12 +26,12 @@
 //                 no-folder: it is gone; unplaced: where it is could not be
 //                 read; no-interpreter: the program is there, the interpreter
 //                 it names is not; no-death-signal: on Linux, the command
-//                 could not be set to die with the doorstop, so it was not
-//                 run)
+//                 could not be set to die with the command parent, so it was
+//                 not run)
 //     exited <code> | signalled <signal>
 //     none-seen | incomplete <n> | unknown         (answers kill)
 //     leftovers group <n> adopted <n|-1> | leftovers unknown
-//   host -> doorstop:
+//   host -> command parent:
 //     kill        kill the command's process group; answered
 //     leftovers   what is still running; answered
 //     release     reap the command and exit with its code
@@ -69,8 +69,8 @@
 #endif
 
 // Signals a terminal or a supervisor sends to the host's whole group or
-// session. The doorstop ignores them, so host death reaches it only as socket
-// EOF; the command gets the defaults back before exec.
+// session. The command parent ignores them, so host death reaches it only as
+// socket EOF; the command gets the defaults back before exec.
 static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU};
 #define N_HOST_SIGNALS (sizeof kHostSignals / sizeof kHostSignals[0])
 
@@ -82,7 +82,7 @@ static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SI
 // could not be read (too deep for a path, or an ancestor not searchable).
 // kMoved: the folder is inside the root, but not at the path that was shown.
 // kNoDeathSignal (Linux): the command could not be set to die with the
-// doorstop (a sandbox refused PR_SET_PDEATHSIG), so it was not run.
+// command parent (the system refused PR_SET_PDEATHSIG), so it was not run.
 static const int kOutside = -1, kNoFolder = -2, kNoInterpreter = -3, kUnplaced = -4,
                  kMoved = -5, kNoDeathSignal = -6;
 
@@ -130,7 +130,7 @@ static int may_signal(uid_t r, uid_t sv) {
 // read for a second. Either way it is gone, and everything is killed, so a
 // full buffer alone (a host busy for a moment) must not set it.
 static int host_gone = 0;
-static int s = -1;  // the socket; -1 once the doorstop stops listening
+static int s = -1;  // the socket; -1 once the command parent stops listening
 static void say(const char *fmt, long a, long b) {
   char line[96];
   int n = snprintf(line, sizeof line, fmt, a, b);
@@ -182,9 +182,10 @@ static int proc_stat(pid_t p, char *state, int *ppid, int *pgrp) {
   return (rp && sscanf(rp + 2, "%c %d %d", state, ppid, pgrp) == 3) ? 1 : -1;
 }
 
-// The doorstop's own children but c, read to EOF from its children list; a
-// pid is parsed only when whitespace ends it, so none is ever cut short.
-// Every pid in it is the doorstop's unreaped child, so its id is ours.
+// The command parent's own children but c, read to EOF from its children
+// list; a pid is parsed only when whitespace ends it, so none is ever cut
+// short.
+// Every pid in it is the command parent's unreaped child, so its id is ours.
 // Returns how many were written to *out (malloc'd), or -1.
 static int adopted_pids(pid_t c, pid_t **out) {
   char path[64];
@@ -400,7 +401,7 @@ struct Killing {
 };
 
 static int kill_tick(pid_t c, struct Killing *k) {
-  kill(c, SIGKILL);   // the doorstop's unreaped child; before setsid there is no group yet
+  kill(c, SIGKILL);   // the command parent's unreaped child; before setsid there is no group yet
   kill(-c, SIGKILL);  // POSIX: no other group can have c's id while c exists
   struct Census seen = census(c, k->subtree);
   // What signalling can still end, and what it cannot (another user's): only
@@ -521,7 +522,7 @@ int main(int argc, char **argv) {
   if (argc == 2 && !strcmp(argv[1], "--probe")) {
 #ifdef __linux__
     // The child sets the same death signal before every exec, under the same
-    // sandbox as this process: refused here, it would be refused there.
+    // restrictions as this process: refused here, it would be refused there.
     printf("subreaper %d deathsignal %d\n", set_subreaper(),
            prctl(PR_SET_PDEATHSIG, SIGKILL) == 0);
 #else
@@ -529,19 +530,19 @@ int main(int argc, char **argv) {
 #endif
     return 0;
   }
-  if (argc < 5) { fprintf(stderr, "usage: doorstop <socket> <root> <folder> <command> [args...] | --probe\n"); return 125; }
+  if (argc < 5) { fprintf(stderr, "usage: command_parent <socket> <root> <folder> <command> [args...] | --probe\n"); return 125; }
   close_from(3);  // whatever the host left open beyond stdio is not ours to hold
   s = socket(AF_UNIX, SOCK_STREAM, 0);
   struct sockaddr_un a;
   memset(&a, 0, sizeof a);
   a.sun_family = AF_UNIX;
-  if (s < 0 || strlen(argv[1]) >= sizeof a.sun_path) { fprintf(stderr, "doorstop: bad socket path\n"); return 125; }
+  if (s < 0 || strlen(argv[1]) >= sizeof a.sun_path) { fprintf(stderr, "command_parent: bad socket path\n"); return 125; }
   strcpy(a.sun_path, argv[1]);
-  if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) { perror("doorstop: connect"); return 125; }
+  if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) { perror("command_parent: connect"); return 125; }
   set_flags(s, 1);
 
   // Out of the host's group and session: a terminal's Ctrl-C or hangup, or a
-  // signal to the host's group, does not reach the doorstop.
+  // signal to the host's group, does not reach the command parent.
   setsid();
   struct sigaction ign;
   memset(&ign, 0, sizeof ign);
@@ -563,13 +564,13 @@ int main(int argc, char **argv) {
   pid_t c = fork();
   if (c < 0) return 125;
   if (c == 0) {
-    // The doorstop's ends are not the command's: holding the socket would
-    // hide the host's EOF from the doorstop for as long as exec takes.
+    // The command parent's ends are not the command's: holding the socket would
+    // hide the host's EOF from the command parent for as long as exec takes.
     close(s); close(wake[0]); close(wake[1]); close(ep[0]);
 #ifdef __linux__
-    // The doorstop killed from outside takes the command with it (unless
-    // the command changes credentials, which clears this). Where a sandbox
-    // refuses it, the command does not run without that promise.
+    // The command parent killed from outside takes the command with it
+    // (unless the command changes credentials, which clears this). Where the
+    // system refuses it, the command does not run without that promise.
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) { int e = kNoDeathSignal; (void)!write(ep[1], &e, sizeof e); _exit(126); }
     if (getppid() != me) _exit(125);
 #endif
@@ -683,14 +684,14 @@ int main(int argc, char **argv) {
       if (released) break;
     }
     if (k.active && now_ms() >= k.next && kill_tick(c, &k) && k.custody) break;
-    // With the socket closed, the doorstop has nothing to do but custody.
+    // With the socket closed, the command parent has nothing to do but custody.
     if (s < 0 && !k.active) break;
   }
   // Reap only a command that has ended: one still running here (custody gave
-  // up on it, or could not see) must not hold the doorstop in a wait for
-  // ever. The doorstop says so by 125. On Linux the doorstop's exit kills it
-  // (PDEATHSIG), unless it changed credentials; on macOS it lives on,
-  // orphaned to launchd.
+  // up on it, or could not see) must not hold the command parent in a wait
+  // for ever. The command parent says so by 125. On Linux the command
+  // parent's exit kills it (PDEATHSIG), unless it changed credentials; on
+  // macOS it lives on, orphaned to launchd.
   if (c_live(c) != 0) return 125;
   int st, r;
   while ((r = waitpid(c, &st, 0)) < 0 && errno == EINTR) {}
