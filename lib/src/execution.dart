@@ -754,9 +754,10 @@ class Executor {
       );
     }
     if (!realRoot.holds(folder)) return _OutsideTree(cwd.path);
-    // Asked before the gate, so nobody is asked to approve a program that
-    // is not there. Not the last word: one removed after this is still
-    // reported as missing, by the doorstop's failed exec. The folder first,
+    // Asked before the gate, so nobody is asked to approve a program with no
+    // file at all. Not the last word: the doorstop's search wants a file it
+    // may execute, so one that may not be run is reported as permission
+    // denied, and one removed after this as missing. The folder first,
     // because a relative program is looked for from it.
     if (!Directory(folder.path).existsSync()) return _NoSuchFolder(cwd.path);
     final path = childPath();
@@ -1339,10 +1340,11 @@ final class _Capture {
 }
 
 /// Whether [executable] names a file: itself when it has a `/`, else in one
-/// of [path]'s directories. A relative name or directory is read from
-/// [from], the directory the command starts in, as the exec that starts it
-/// reads one. An empty entry is the current folder, as POSIX has it and as
-/// the doorstop's own search reads it.
+/// of [path]'s directories. Whether the file may be executed is left to the
+/// doorstop, which asks as the process that will run it. A relative name or
+/// directory is read from [from], the directory the command starts in, as
+/// the exec that starts it reads one. An empty entry is the current folder,
+/// as POSIX has it and as the doorstop's own search reads it.
 bool _onPath(String executable, String path, {required String from}) {
   String at(String p) => p.startsWith('/') ? p : '$from/$p';
   if (executable.contains('/')) return File(at(executable)).existsSync();
