@@ -61,3 +61,27 @@ jobs:
           code=$?
           cat out.txt
           test "$code" -eq 1 && grep -q '^none: ' out.txt
+
+  # A process in the command's group that this user may not signal (a
+  # setuid-root helper that makes root its real uid): a kill answers
+  # incomplete. With /proc mounted so other users' processes can be listed
+  # but not read, the census fails and a kill answers unknown. The hidepid
+  # mount is made in a mount namespace of its own, not the runner's.
+  unkillable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dart-lang/setup-dart@v1
+      - run: dart pub get
+      - name: a setuid-root helper
+        run: |
+          gcc -O2 -o unkillable test/support/unkillable.c
+          sudo install -o root -g root -m 4755 unkillable /usr/local/bin/unkillable
+      - name: a kill it cannot finish answers incomplete
+        run: |
+          IS_EXECUTOR_UNKILLABLE=/usr/local/bin/unkillable dart test -r expanded test/unkillable_test.dart | tee out.txt
+          grep -q '+1 ~1: All tests passed' out.txt
+      - name: with /proc hiding other users' processes, a kill answers unknown
+        run: |
+          sudo unshare --mount sh -c "mount -t proc -o hidepid=noaccess proc /proc && exec setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups env HOME=$HOME PATH=$PATH IS_EXECUTOR_UNKILLABLE=/usr/local/bin/unkillable dart test -r expanded test/unkillable_test.dart" | tee out.txt
+          grep -q '+1 ~1: All tests passed' out.txt
