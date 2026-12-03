@@ -1,6 +1,6 @@
-/// What the doorstop adds: a command's end told as it was (an exit code or
-/// a signal), a kill's outcome said, the command killed when its host dies,
-/// and an install that refuses rather than runs something it cannot.
+/// What the command parent adds: a command's end told as it was (an exit code
+/// or a signal), a kill's outcome said, the command killed when its host
+/// dies, and an install that refuses rather than runs something it cannot.
 @TestOn('!windows')
 library;
 
@@ -10,22 +10,22 @@ import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:is_executor/is_executor.dart';
-import 'package:is_executor/src/doorstop.dart'
+import 'package:is_executor/src/command_parent.dart'
     show
-        DoorstopEnded,
-        DoorstopExecFailed,
-        DoorstopExecRan,
-        DoorstopKillAnswer,
-        DoorstopLeftovers,
-        DoorstopMoved,
-        DoorstopNoDeathSignal,
-        DoorstopNoFolder,
-        DoorstopNoInterpreter,
-        DoorstopOutsideRoot,
-        DoorstopSays,
-        DoorstopStarted,
-        DoorstopUnplaced,
-        installDoorstopIn;
+        CommandParentEnded,
+        CommandParentExecFailed,
+        CommandParentExecRan,
+        CommandParentKillAnswer,
+        CommandParentLeftovers,
+        CommandParentMoved,
+        CommandParentNoDeathSignal,
+        CommandParentNoFolder,
+        CommandParentNoInterpreter,
+        CommandParentOutsideRoot,
+        CommandParentSays,
+        CommandParentStarted,
+        CommandParentUnplaced,
+        installCommandParentIn;
 import 'package:test/test.dart';
 
 import 'support/run_reporting_lines.dart';
@@ -41,7 +41,10 @@ Future<void> _untilDead(int pid) async {
 
 void main() {
   late Directory tree;
-  setUp(() => tree = Directory.systemTemp.createTempSync('doorstop_').absolute);
+  setUp(
+    () =>
+        tree = Directory.systemTemp.createTempSync('command_parent_').absolute,
+  );
   tearDown(() => tree.deleteSync(recursive: true));
 
   Executor executor() => Executor(root: tree, consent: (_) async => true);
@@ -300,7 +303,7 @@ void main() {
         }
       }
 
-      // No kill in teardown: once its doorstop has let go, the pid can be
+      // No kill in teardown: once its command parent has let go, the pid can be
       // another process's. Each command sleeps 30s at most, so one a failed
       // test leaves behind ends by itself.
       final pid = int.parse(await line('pid '));
@@ -317,8 +320,9 @@ void main() {
     });
 
     test("Ctrl-C to the host's whole group", () async {
-      // The signal reaches the doorstop's group too, were it in the host's:
-      // it is not, so it lives to see the host go and kills the command.
+      // The signal reaches the command parent's group too, were it in the
+      // host's: it is not, so it lives to see the host go and kills the
+      // command.
       final (host, pid, _) = await hostOf(['sleep', '30']);
       // The host is this test's live child, and its group's leader.
       Process.killPid(-host.pid, ProcessSignal.sigint);
@@ -349,24 +353,27 @@ void main() {
 
   group('installing', () {
     test('a platform with no build is refused, not run', () async {
-      final c = await installDoorstopIn(tree, Abi.linuxRiscv64);
-      expect(c, isA<NoProcessGroup>());
+      final c = await installCommandParentIn(tree, Abi.linuxRiscv64);
+      expect(c, isA<NoCommandParent>());
     });
 
     test('a folder that cannot be written in is refused', () async {
       final notAFolder = File('${tree.path}/file')..writeAsStringSync('x');
-      final c = await installDoorstopIn(
+      final c = await installCommandParentIn(
         Directory(notAFolder.path),
         Abi.current(),
       );
-      expect(c, isA<NoProcessGroup>());
+      expect(c, isA<NoCommandParent>());
     });
 
     test('a refused install leaves no folder behind', () async {
       // Another OS's build is written and chmodded, then fails to run.
       final foreign = Platform.isMacOS ? Abi.linuxX64 : Abi.macosArm64;
       for (var i = 0; i < 3; i++) {
-        expect(await installDoorstopIn(tree, foreign), isA<NoProcessGroup>());
+        expect(
+          await installCommandParentIn(tree, foreign),
+          isA<NoCommandParent>(),
+        );
       }
       expect(tree.listSync(), isEmpty);
     });
@@ -374,16 +381,19 @@ void main() {
     test(
       'each install is a folder of its own, 0700, nobody else can write',
       () async {
-        final a = await installDoorstopIn(tree, Abi.current()) as Doorstop;
-        final b = await installDoorstopIn(tree, Abi.current()) as Doorstop;
+        final a =
+            await installCommandParentIn(tree, Abi.current()) as CommandParent;
+        final b =
+            await installCommandParentIn(tree, Abi.current()) as CommandParent;
         expect(a.path, isNot(b.path));
         final mode = File(a.path).parent.statSync().mode & 0x1ff;
         expect(mode, 0x1c0, reason: 'mode ${mode.toRadixString(8)}'); // 0700
       },
     );
 
-    test('the doorstop says whether it can adopt orphans', () async {
-      final d = await installDoorstopIn(tree, Abi.current()) as Doorstop;
+    test('the command parent says whether it can adopt orphans', () async {
+      final d =
+          await installCommandParentIn(tree, Abi.current()) as CommandParent;
       // What its own probe says, read again: a sandbox can deny the prctl.
       final probe = Process.runSync(d.path, ['--probe']);
       // cast-ok: Process.runSync decodes stdout to a String
@@ -393,52 +403,76 @@ void main() {
       if (Platform.isLinux) expect(said, endsWith('deathsignal 1'));
     });
 
-    test('installDoorstop installs again once its file has gone', () async {
-      final first = await installDoorstop() as Doorstop;
-      File(first.path).deleteSync();
-      final again = await installDoorstop() as Doorstop;
-      expect(File(again.path).existsSync(), isTrue);
-    });
+    test(
+      'installCommandParent installs again once its file has gone',
+      () async {
+        final first = await installCommandParent() as CommandParent;
+        File(first.path).deleteSync();
+        final again = await installCommandParent() as CommandParent;
+        expect(File(again.path).existsSync(), isTrue);
+      },
+    );
   });
 
-  group('what the doorstop says', () {
+  group('what the command parent says', () {
     test('each line it writes is read as what it says', () {
       expect(
-        DoorstopSays.parse('started 12 subreaper 1'),
-        isA<DoorstopStarted>(),
+        CommandParentSays.parse('started 12 subreaper 1'),
+        isA<CommandParentStarted>(),
       );
-      expect(DoorstopSays.parse('running'), isA<DoorstopExecRan>());
-      expect(DoorstopSays.parse('execfailed 2'), isA<DoorstopExecFailed>());
-      expect(DoorstopSays.parse('outside'), isA<DoorstopOutsideRoot>());
-      expect(DoorstopSays.parse('moved'), isA<DoorstopMoved>());
-      expect(DoorstopSays.parse('no-folder'), isA<DoorstopNoFolder>());
-      expect(DoorstopSays.parse('unplaced'), isA<DoorstopUnplaced>());
+      expect(CommandParentSays.parse('running'), isA<CommandParentExecRan>());
       expect(
-        DoorstopSays.parse('no-interpreter'),
-        isA<DoorstopNoInterpreter>(),
+        CommandParentSays.parse('execfailed 2'),
+        isA<CommandParentExecFailed>(),
       );
       expect(
-        DoorstopSays.parse('no-death-signal'),
-        isA<DoorstopNoDeathSignal>(),
+        CommandParentSays.parse('outside'),
+        isA<CommandParentOutsideRoot>(),
       );
-      expect(DoorstopSays.parse('exited 0'), isA<DoorstopEnded>());
-      expect(DoorstopSays.parse('signalled 9'), isA<DoorstopEnded>());
-      expect(DoorstopSays.parse('none-seen'), isA<DoorstopKillAnswer>());
-      expect(DoorstopSays.parse('incomplete 3'), isA<DoorstopKillAnswer>());
-      expect(DoorstopSays.parse('unknown'), isA<DoorstopKillAnswer>());
+      expect(CommandParentSays.parse('moved'), isA<CommandParentMoved>());
       expect(
-        DoorstopSays.parse('leftovers group 1 adopted -1'),
-        isA<DoorstopLeftovers>(),
+        CommandParentSays.parse('no-folder'),
+        isA<CommandParentNoFolder>(),
       );
-      expect(DoorstopSays.parse('leftovers unknown'), isA<DoorstopLeftovers>());
+      expect(CommandParentSays.parse('unplaced'), isA<CommandParentUnplaced>());
+      expect(
+        CommandParentSays.parse('no-interpreter'),
+        isA<CommandParentNoInterpreter>(),
+      );
+      expect(
+        CommandParentSays.parse('no-death-signal'),
+        isA<CommandParentNoDeathSignal>(),
+      );
+      expect(CommandParentSays.parse('exited 0'), isA<CommandParentEnded>());
+      expect(CommandParentSays.parse('signalled 9'), isA<CommandParentEnded>());
+      expect(
+        CommandParentSays.parse('none-seen'),
+        isA<CommandParentKillAnswer>(),
+      );
+      expect(
+        CommandParentSays.parse('incomplete 3'),
+        isA<CommandParentKillAnswer>(),
+      );
+      expect(
+        CommandParentSays.parse('unknown'),
+        isA<CommandParentKillAnswer>(),
+      );
+      expect(
+        CommandParentSays.parse('leftovers group 1 adopted -1'),
+        isA<CommandParentLeftovers>(),
+      );
+      expect(
+        CommandParentSays.parse('leftovers unknown'),
+        isA<CommandParentLeftovers>(),
+      );
     });
 
     test('every line in the C source is read', () {
       // Every "...\n" literal on a line that calls say( in
-      // native/doorstop.c (both arms of a ?: too), its numbers filled in: a
-      // line renamed there, or added, and not here, is caught without a
+      // native/command_parent.c (both arms of a ?: too), its numbers filled
+      // in: a line renamed there, or added, and not here, is caught without a
       // sandbox.
-      final calls = File('native/doorstop.c')
+      final calls = File('native/command_parent.c')
           .readAsLinesSync()
           .where((l) => l.contains('say('));
       final lines = {
@@ -449,15 +483,19 @@ void main() {
       expect(lines, containsAll(['exited 1', 'signalled 1']));
       expect(lines.length, greaterThan(12), reason: 'the pattern found $lines');
       for (final line in lines) {
-        expect(DoorstopSays.parse(line), isNotNull, reason: line);
+        expect(CommandParentSays.parse(line), isNotNull, reason: line);
       }
     });
 
     test('a negative group count is an answer: not seen', () {
       // Unread, it would leave the leftovers question waiting out killWait.
       expect(
-        DoorstopSays.parse('leftovers group -1 adopted 0'),
-        isA<DoorstopLeftovers>().having((l) => l.leftovers, 'leftovers', null),
+        CommandParentSays.parse('leftovers group -1 adopted 0'),
+        isA<CommandParentLeftovers>().having(
+          (l) => l.leftovers,
+          'leftovers',
+          null,
+        ),
       );
     });
 
@@ -471,7 +509,7 @@ void main() {
         'leftovers group 1',
         'Started 12 subreaper 1',
       ]) {
-        expect(DoorstopSays.parse(line), isNull, reason: line);
+        expect(CommandParentSays.parse(line), isNull, reason: line);
       }
     });
   });

@@ -30,8 +30,9 @@ final class Signalled extends Termination {
   int get asExitCode => -signal;
 }
 
-/// How it ended is not known: its doorstop was lost (killed or stopped from
-/// outside), or it did not die within [Executor.killWait] of being killed.
+/// How it ended is not known: its command parent was lost (killed or stopped
+/// from outside), or it did not die within [Executor.killWait] of being
+/// killed.
 final class TerminationUnknown extends Termination {
   const TerminationUnknown();
 
@@ -57,18 +58,18 @@ final class NoneSeen extends Cleanup {
 }
 
 /// [stillRunning] processes in the group outlived the kill (one blocked in
-/// the kernel, or one that changed user). Its doorstop goes on killing them
-/// after the run has returned, until none is seen, or for a minute if it
+/// the kernel, or one that changed user). Its command parent goes on killing
+/// them after the run has returned, until none is seen, or for a minute if it
 /// cannot see. If it gives up while the command itself still runs, on Linux
-/// its exit kills the command (unless the command changed user); on macOS
-/// the command lives on.
+/// its exit kills the command (unless the command changed user); on macOS the
+/// command lives on.
 final class Incomplete extends Cleanup {
   const Incomplete(this.stillRunning);
 
   final int stillRunning;
 }
 
-/// What the kill left could not be seen, or its doorstop did not answer.
+/// What the kill left could not be seen, or its command parent did not answer.
 final class CleanupUnknown extends Cleanup {
   const CleanupUnknown();
 }
@@ -82,7 +83,7 @@ final class Leftovers {
   final int inGroup;
 
   /// Processes the command started that left its group and were then
-  /// orphaned (a daemon, say), and so came to its doorstop on Linux. Null
+  /// orphaned (a daemon, say), and so came to its command parent on Linux. Null
   /// where they cannot be seen: macOS has no way to adopt them.
   final int? adopted;
 

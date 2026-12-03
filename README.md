@@ -11,15 +11,15 @@ before the consent gate, with
 gate is shown that path (absolute, with no `.`, `..` or symbolic link in it),
 and the command runs in the folder at exactly that path or not at all.
 
-## The doorstop
+## The command parent
 
-Every command starts under the doorstop (`native/doorstop.c`), a small
-program that is the command's parent. It puts the command in a new session
-and process group, and when the command exits it keeps it unreaped, so the
-command's pid and group id cannot be given to another process while the run
-still needs them. The doorstop is the only process that signals the command;
-this library asks it to, over a unix socket, and never signals anything
-itself.
+Every command starts under the command parent (`native/command_parent.c`),
+a small program that is the command's parent. It puts the command in a new
+session and process group, and when the command exits it keeps it unreaped,
+so the command's pid and group id cannot be given to another process while
+the run still needs them. The command parent is the only process that
+signals the command; this library asks it to, over a unix socket, and never
+signals anything itself.
 
 What that promises, by platform:
 
@@ -29,19 +29,22 @@ What that promises, by platform:
 | A kill reaches only processes the command started | yes | yes |
 | The host dying (crash, `kill -9`, Ctrl-C) kills the command's group | yes | yes |
 | ...and a daemon it started that left the group | yes¹ | no |
-| The doorstop killed from outside takes the command with it | yes² | no |
+| The command parent killed from outside takes the command with it | yes² | no |
 | How the command ended: exit code or signal | yes | yes |
 
-¹ Unless a sandbox denies the doorstop the subreaper prctl; `Doorstop.adoptsOrphans`
-says which, as the doorstop found when it was installed.
-² Unless the command changed user (a setuid program), which clears it.
+¹ Unless a sandbox denies the command parent the subreaper prctl;
+`CommandParent.adoptsOrphans` says which, as the command parent found when
+it was installed.
+² Unless the command changed user (a setuid program), which clears it. Where
+the system refuses the death signal this rests on, commands are not run.
 
 What a kill left, and what a run left running, are what could be seen: a
 scan of running processes observes, it does not prove. `ExecResult.cleanup`
 and `ExecResult.leftovers` say so in their types.
 
-The doorstop ships inside this package as bytes
-(`lib/src/doorstop_bytes.g.dart`, built by `tool/build_doorstop.dart` from
+The command parent ships inside this package as bytes
+(`lib/src/command_parent_bytes.g.dart`, built by
+`tool/build_command_parent.dart` from
 the C source; CI rebuilds it and fails on any difference). Build it with zig
 0.15.2 as ziglang.org ships it (`ZIG=<path>` if it is not first on PATH): a
 packaged zig of the same version, such as Homebrew's, builds with the system's

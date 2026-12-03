@@ -1,7 +1,7 @@
 ## 0.4.0
 
-- Every command starts under the doorstop (`native/doorstop.c`), its
-  parent, in place of the `setsid`/perl shim. The doorstop keeps the command
+- Every command starts under the command parent (`native/command_parent.c`), its
+  parent, in place of the `setsid`/perl shim. The command parent keeps the command
   unreaped after it exits, so its pid and process group cannot be given to
   another process while the run needs them, and it alone signals them: this
   library no longer signals anything. A kill, a timeout, silence or output
@@ -10,28 +10,29 @@
 - The host dying (a crash, `kill -9`, Ctrl-C to its group) now kills the
   command's group, where before it left the command running in a session of
   its own. On Linux it also kills a daemon the command started that left the
-  group (the doorstop is its subreaper). On Linux, the doorstop killed from
-  outside takes the command with it. Where a sandbox refuses that, the
-  doorstop's probe says so when it is installed, and commands are refused
-  with that reason before any consent gate is asked. A refusal that only
-  shows at the exec (a sandbox tightened after the install) is reported as
-  the sandbox refusing it, not as the program failing.
+  group (the command parent is its subreaper). On Linux, the command parent
+  killed from outside takes the command with it. Where the system refuses
+  that (`PR_SET_PDEATHSIG`), the command parent's probe says so when it is
+  installed, and commands are refused with that reason before any consent
+  gate is asked. A refusal that only shows at the exec (restrictions
+  tightened after the install) is reported as that refusal, not as the
+  program failing.
 - `ExecResult.termination`, a sealed `Termination` (`Exited`, `Signalled`,
   `TerminationUnknown`): how the command ended. A death by SIGHUP was -1,
   the same as "no exit code"; it is now `Signalled(1)`, and `forModel` says
   so. `exitCode` is unchanged.
 - `ExecResult.cleanup`, a sealed `Cleanup` (`NotKilled`, `NoneSeen`,
   `Incomplete`, `CleanupUnknown`): what a kill left, as far as could be
-  seen. After `Incomplete`, the doorstop goes on killing by itself once the
+  seen. After `Incomplete`, the command parent goes on killing by itself once the
   run has returned.
 - `ExecResult.leftovers`: what the command left running when its run was
   over, seen while its ids were still held.
-- `Executor.containment` (default `installDoorstop`) and the sealed
-  `ProcessContainment` (`Doorstop`, `NoProcessGroup`). The doorstop ships in
+- `Executor.containment` (default `installCommandParent`) and the sealed
+  `ProcessContainment` (`CommandParent`, `NoCommandParent`). The command parent ships in
   the package as bytes for linux-x64, linux-arm64, macos-x64 and
   macos-arm64; once per process it is written into a new folder of that
   process's own in the system temp folder and run once with `--probe`, which
-  also says whether it can adopt orphans (`Doorstop.adoptsOrphans`).
+  also says whether it can adopt orphans (`CommandParent.adoptsOrphans`).
   Anywhere else, or where it cannot run (a `noexec` temp folder), commands
   are refused with the reason, as on Windows.
 - Breaking: `startInOwnGroup`, `GroupProcess`, `ProcessLedger` and
@@ -45,7 +46,7 @@
 - The working directory is resolved once, before the consent gate, and
   `ExecRequest.cwd` is that path: absolute, with no `.`, `..` or symbolic
   link in it. The command runs in the folder at exactly that path or not at
-  all: the doorstop, from inside the folder, just before the exec, requires
+  all: the command parent, from inside the folder, just before the exec, requires
   the folder to be there. A working folder, or the root itself, swapped for
   a link out of the tree while a person decides is refused as outside the
   tree; one moved elsewhere in the tree, as no longer where it was approved.
@@ -58,7 +59,7 @@
   nothing.
 - A program whose file is there but whose interpreter is not (its `#!`
   line, a `#!` line ending in CR, or a binary's loader) says so, as the
-  doorstop's own exec found it (exit 126 from `run`, as `/bin/sh` has it),
+  command parent's own exec found it (exit 126 from `run`, as `/bin/sh` has it),
   not that there is no such file. A bare name is looked for on PATH as bash
   does: the first regular file that may be executed, passing over folders
   and files that may not be, then one exec. So it stops at that file, rather

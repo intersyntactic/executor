@@ -29,7 +29,7 @@ import 'dart:typed_data' show BytesBuilder;
 
 import 'package:is_path_confinement/is_path_confinement.dart';
 
-import 'doorstop.dart';
+import 'command_parent.dart';
 import 'outcome.dart';
 
 /// The decision this library refuses to make for you.
@@ -157,7 +157,8 @@ class ExecResult {
             '${exitCode == -1 ? 'no exit code' : 'exit $exitCode'}',
       null => switch (termination) {
         TerminationUnknown() =>
-          'its doorstop was lost, so how it ended is not known; no exit code',
+          'its command parent was lost, so how it ended is not known; '
+              'no exit code',
         Signalled(:final signal) => 'ended by signal $signal; no exit code',
         Exited() || null => 'exit $exitCode',
       },
@@ -246,33 +247,33 @@ final class _NoCommand extends ExecNotStarted {
   String get why => 'no command given';
 }
 
-/// This host can start no command under the doorstop, for [reason].
-final class _NoProcessGroup extends ExecNotStarted {
-  const _NoProcessGroup(this.reason);
+/// This host can start no command under the command parent, for [reason].
+final class _NoCommandParent extends ExecNotStarted {
+  const _NoCommandParent(this.reason);
 
   final String reason;
 
   @override
   String get why =>
-      'not run: the command could not be started under the doorstop, which '
-      'is what ends everything it starts on a timeout, a kill or this '
+      'not run: the command could not be started under the command parent, '
+      'which is what ends everything it starts on a timeout, a kill or this '
       "process's death ($reason)";
 }
 
-/// On Linux, the command could not be set to die with the doorstop (a
-/// sandbox refused it), so it was not run: a killed doorstop would have left
-/// it running.
+/// On Linux, the system refused to set the command to die with the command
+/// parent, so it was not run: a killed command parent would have left it
+/// running.
 final class _NoDeathSignal extends ExecNotStarted {
   const _NoDeathSignal();
 
   @override
   String get why =>
-      'not run: a sandbox would not let the command be set to die with its '
-      'parent, so it could outlive the run';
+      'not run: this system refused to set the command to die with its '
+      'parent (PR_SET_PDEATHSIG), so it could outlive the run';
 }
 
 /// The root with its symbolic links resolved, as one look found it: what the
-/// doorstop judges the folder it holds against.
+/// command parent judges the folder it holds against.
 final class _RealRoot {
   const _RealRoot._(this.path);
 
@@ -298,7 +299,7 @@ final class _RealRoot {
 
 /// The working directory with its symbolic links resolved, as one look
 /// before the gate found it: the path the gate is shown, and the only path
-/// the doorstop will run the command at.
+/// the command parent will run the command at.
 final class _RealFolder {
   const _RealFolder._(this.path);
 
@@ -362,8 +363,8 @@ final class _NoSuchProgram extends ExecNotStarted {
 }
 
 /// [program] is there, but the interpreter it names (its `#!` line, or a
-/// binary's loader) is not. The doorstop's child says so, from the exec it
-/// made, so nothing here reads the file again to guess why.
+/// binary's loader) is not. The command parent's child says so, from the exec
+/// it made, so nothing here reads the file again to guess why.
 final class _NoInterpreter extends ExecNotStarted {
   const _NoInterpreter(this.program);
 
@@ -537,14 +538,14 @@ class Executor {
   /// How long a run waits, once the command has ended, for its pipes to close.
   static const drainWait = Duration(seconds: 2);
 
-  /// How long a run waits for its doorstop to answer (started, a kill's
+  /// How long a run waits for its command parent to answer (started, a kill's
   /// result, what is left), and for a command it killed to exit: one blocked
   /// in the kernel does not die even of SIGKILL until the call returns. The
-  /// doorstop's own kill gives up answering after a second, inside this.
+  /// command parent's own kill gives up answering after a second, inside this.
   static const killWait = Duration(seconds: 5);
 
   /// Where commands run from, and what that promises ([ProcessContainment]):
-  /// [installDoorstop] unless a test gives its own.
+  /// [installCommandParent] unless a test gives its own.
   final Future<ProcessContainment> Function() containment;
 
   Executor({
@@ -556,7 +557,7 @@ class Executor {
     this.beforeSilentKill,
     this.startTimer = realTimer,
     this.childPath = ownChildPath,
-    this.containment = installDoorstop,
+    this.containment = installCommandParent,
   });
 
   /// [startTimer]'s default: the role does not change how long a real timer
@@ -699,7 +700,7 @@ class Executor {
       _NotApproved() => (-1, true),
       _NoSuchProgram() => (127, false),
       _NoInterpreter() => (126, false),
-      _NoProcessGroup() ||
+      _NoCommandParent() ||
       _NoDeathSignal() ||
       _NoSuchFolder() ||
       _KilledBeforeStart() ||
@@ -741,25 +742,26 @@ class Executor {
         : workingSubdir.startsWith('/')
         ? Directory(workingSubdir)
         : Directory('${root.path}/$workingSubdir');
-    // The root, resolved once and before any wait: the doorstop later judges
-    // the folder it holds against this, and a root resolved again after a
-    // wait (the install, the gate) would follow a root swapped during it.
+    // The root, resolved once and before any wait: the command parent later
+    // judges the folder it holds against this, and a root resolved again
+    // after a wait (the install, the gate) would follow a root swapped during
+    // it.
     final realRoot = _RealRoot.of(root);
     if (realRoot == null) {
       return _CouldNotStart('the root ${root.path} could not be resolved');
     }
-    final String doorstop;
+    final String commandParent;
     switch (await containment()) {
-      case Doorstop(:final path):
-        doorstop = path;
-      case NoProcessGroup(:final reason):
-        return _NoProcessGroup(reason);
+      case CommandParent(:final path):
+        commandParent = path;
+      case NoCommandParent(:final reason):
+        return _NoCommandParent(reason);
     }
     // The folder, resolved once: the gate is shown this path, and the
-    // doorstop runs the command in the folder at exactly this path or not at
-    // all. Judged inside the tree here so a person is not asked to approve a
-    // command the doorstop would refuse; the doorstop's check, on the folder
-    // itself, is the one that decides.
+    // command parent runs the command in the folder at exactly this path or
+    // not at all. Judged inside the tree here so a person is not asked to
+    // approve a command the command parent would refuse; the command
+    // parent's check, on the folder itself, is the one that decides.
     final folder = _RealFolder.of(cwd);
     if (folder == null) {
       return _CouldNotStart(
@@ -768,10 +770,10 @@ class Executor {
     }
     if (!realRoot.holds(folder)) return _OutsideTree(cwd.path);
     // Asked before the gate, so nobody is asked to approve a program with no
-    // file at all. Not the last word: the doorstop's search wants a file it
-    // may execute, so one that may not be run is reported as permission
-    // denied, and one removed after this as missing. The folder first,
-    // because a relative program is looked for from it.
+    // file at all. Not the last word: the command parent's search wants a
+    // file it may execute, so one that may not be run is reported as
+    // permission denied, and one removed after this as missing. The folder
+    // first, because a relative program is looked for from it.
     if (!Directory(folder.path).existsSync()) return _NoSuchFolder(cwd.path);
     final path = childPath();
     if (!_onPath(argv.first, path, from: folder.path)) {
@@ -787,17 +789,17 @@ class Executor {
     if (killAsked?.isCompleted ?? false) return const _KilledBeforeStart();
 
     // A timeout must kill everything the command started, and a kill must
-    // reach only that. So the command starts under the doorstop, its parent:
-    // the command leads a new session and process group, and the doorstop
-    // holds it unreaped once it exits, so neither id can be another
-    // process's until the run lets go. Only the doorstop signals; this asks
-    // it to, over a unix socket. dart:io can neither start a process in a
-    // new group without detaching it (dart-lang/sdk#22470) nor keep its own
+    // reach only that. So the command starts under the command parent: the
+    // command leads a new session and process group, and the command parent
+    // holds it unreaped once it exits, so neither id can be another process's
+    // until the run lets go. Only the command parent signals; this asks it
+    // to, over a unix socket. dart:io can neither start a process in a new
+    // group without detaching it (dart-lang/sdk#22470) nor keep its own
     // children unreaped.
     final Process proc;
-    final DoorstopLink link;
+    final CommandParentLink link;
     final int pid;
-    switch (await _startUnder(doorstop, realRoot, argv, folder, path)) {
+    switch (await _startUnder(commandParent, realRoot, argv, folder, path)) {
       case _NotLaunched(:final why):
         return why;
       case _Launched(proc: final p, link: final l, pid: final c):
@@ -865,9 +867,9 @@ class Executor {
     );
     // Done when the command is, NOT when the pipes close -- a backgrounded
     // grandchild can hold them open long after the command itself has exited.
-    // Exit is told when the doorstop says the command ended, and only then:
-    // a run can return before that (a command stuck in the kernel after a
-    // kill), and must not tell observers that a live process exited.
+    // Exit is told when the command parent says the command ended, and only
+    // then: a run can return before that (a command stuck in the kernel after
+    // a kill), and must not tell observers that a live process exited.
     Termination? termination;
     unawaited(
       link.ended.future.then((how) {
@@ -876,11 +878,12 @@ class Executor {
       }),
     );
 
-    // A kill reaches the whole group, and only it: the doorstop holds the
-    // command unreaped, so the group's id stays the command's, and the
-    // doorstop alone signals it. A member forking as the signal goes out has
-    // a child born into the group a moment later; the doorstop signals again
-    // until two looks in a row see nobody, or a second has passed.
+    // A kill reaches the whole group, and only it: the command parent holds
+    // the command unreaped, so the group's id stays the command's, and the
+    // command parent alone signals it. A member forking as the signal goes
+    // out has a child born into the group a moment later; the command parent
+    // signals again until two looks in a row see nobody, or a second has
+    // passed.
     Cleanup cleanup = const NotKilled();
     Future<void> killGroup() async {
       cleanup =
@@ -901,7 +904,7 @@ class Executor {
     });
     switch (await Future.any<_Ending>([
       link.ended.future.then(_EndedByItself.new),
-      link.lost.future.then((_) => const _DoorstopLost()),
+      link.lost.future.then((_) => const _CommandParentLost()),
       silence.future.then(_WentSilent.new),
       overdue.future.then((_) => const _Overdue()),
       if (killAsked != null) killAsked.future.then((_) => const _KillAsked()),
@@ -909,7 +912,7 @@ class Executor {
     ])) {
       case _EndedByItself(:final how):
         code = how.asExitCode;
-      case _DoorstopLost():
+      case _CommandParentLost():
         // Nothing can be signalled now: the ids are no longer held. How it
         // ended, and what it left, are not known.
         termination = const TerminationUnknown();
@@ -963,9 +966,10 @@ class Executor {
     // Output cut once the command had exited is said too, beside its own
     // exit code.
     whyKilled ??= overflowed;
-    // What it left, asked while the ids are still held; then the doorstop is
-    // let go. After a kill that left something, it goes on killing the group
-    // by itself until none is seen, so this run need not wait for that.
+    // What it left, asked while the ids are still held; then the command
+    // parent is let go. After a kill that left something, it goes on killing
+    // the group by itself until none is seen, so this run need not wait for
+    // that.
     final leftovers = await _upTo(ExecTimer.answer, killWait, link.leftovers());
     switch (cleanup) {
       case Incomplete() || CleanupUnknown():
@@ -987,12 +991,12 @@ class Executor {
     );
   }
 
-  /// Starts [argv] under the [doorstop], in [cwd] with [path] as its PATH,
-  /// refused by the doorstop unless the folder it holds is at exactly
-  /// [cwd]'s path (and so in [realRoot]), and waits until the doorstop has
-  /// said whether the exec succeeded.
+  /// Starts [argv] under the [commandParent], in [cwd] with [path] as its
+  /// PATH, refused by the command parent unless the folder it holds is at
+  /// exactly [cwd]'s path (and so in [realRoot]), and waits until the command
+  /// parent has said whether the exec succeeded.
   Future<_Launch> _startUnder(
-    String doorstop,
+    String commandParent,
     _RealRoot realRoot,
     List<String> argv,
     _RealFolder cwd,
@@ -1004,7 +1008,7 @@ class Executor {
       folder = await Directory.systemTemp.createTemp('is_executor_');
     } on FileSystemException catch (e) {
       return _NotLaunched(
-        _CouldNotStart('no folder for the doorstop socket: ${e.message}'),
+        _CouldNotStart('no folder for the command parent socket: ${e.message}'),
       );
     }
     final socketPath = '${folder.path}/s';
@@ -1016,24 +1020,26 @@ class Executor {
       );
     } on SocketException catch (e) {
       await _remove(folder);
-      return _NotLaunched(_CouldNotStart('no socket for the doorstop: $e'));
+      return _NotLaunched(
+        _CouldNotStart('no socket for the command parent: $e'),
+      );
     }
     final Process proc;
     try {
       proc = await Process.start(
-        doorstop,
+        commandParent,
         [socketPath, realRoot.path, cwd.path, ...argv],
         workingDirectory: cwd.path,
         // PWD too: a shell sets it from the directory it starts in, and a
         // command exec'd directly would otherwise inherit this process's.
-        // The resolved path, which the doorstop requires getcwd to equal.
+        // The resolved path, which the command parent requires getcwd to equal.
         environment: {'PATH': path, 'PWD': cwd.path},
         runInShell: false, // argv is argv, and there is no other way in
       );
     } on ProcessException catch (e) {
       await server.close();
       await _remove(folder);
-      // ENOENT here means EITHER the doorstop or the working directory is
+      // ENOENT here means EITHER the command parent or the working directory is
       // missing (one removed since it was looked for); the OS does not say
       // which. Say which one it was.
       return _NotLaunched(
@@ -1042,9 +1048,9 @@ class Executor {
             : _NoSuchFolder(cwd.path),
       );
     }
-    // Connected, or the doorstop exited first (it could not connect), or
-    // neither within the wait. The doorstop is never signalled: whatever it
-    // is doing, it exits by itself once it has no socket.
+    // Connected, or the command parent exited first (it could not connect),
+    // or neither within the wait. The command parent is never signalled:
+    // whatever it is doing, it exits by itself once it has no socket.
     final socket = await _upTo(
       ExecTimer.answer,
       killWait,
@@ -1060,10 +1066,12 @@ class Executor {
       );
       _letGoOf(proc, stderrTaken: true);
       return _NotLaunched(
-        _CouldNotStart('the doorstop did not start: ${said ?? ''}'.trim()),
+        _CouldNotStart(
+          'the command parent did not start: ${said ?? ''}'.trim(),
+        ),
       );
     }
-    final link = DoorstopLink(socket);
+    final link = CommandParentLink(socket);
     final started = await _upTo(
       ExecTimer.answer,
       killWait,
@@ -1076,11 +1084,13 @@ class Executor {
       link.abandon();
       _letGoOf(proc);
       return const _NotLaunched(
-        _CouldNotStart('the doorstop did not say whether the command started'),
+        _CouldNotStart(
+          'the command parent did not say whether the command started',
+        ),
       );
     }
     switch (exec) {
-      case DoorstopExecFailed(:final errno):
+      case CommandParentExecFailed(:final errno):
         link.release();
         _letGoOf(proc);
         return _NotLaunched(
@@ -1088,19 +1098,19 @@ class Executor {
               ? _NoSuchProgram(argv.first)
               : _CouldNotStart('${_errnoText(errno)}: ${argv.first}'),
         );
-      case DoorstopOutsideRoot():
+      case CommandParentOutsideRoot():
         link.release();
         _letGoOf(proc);
         return _NotLaunched(_OutsideTree(cwd.path));
-      case DoorstopMoved():
+      case CommandParentMoved():
         link.release();
         _letGoOf(proc);
         return _NotLaunched(_Moved(cwd.path));
-      case DoorstopNoFolder():
+      case CommandParentNoFolder():
         link.release();
         _letGoOf(proc);
         return _NotLaunched(_NoSuchFolder(cwd.path));
-      case DoorstopUnplaced():
+      case CommandParentUnplaced():
         link.release();
         _letGoOf(proc);
         return _NotLaunched(
@@ -1109,23 +1119,23 @@ class Executor {
             'so it could not be judged inside the tree',
           ),
         );
-      case DoorstopNoInterpreter():
+      case CommandParentNoInterpreter():
         link.release();
         _letGoOf(proc);
         return _NotLaunched(_NoInterpreter(argv.first));
-      case DoorstopNoDeathSignal():
+      case CommandParentNoDeathSignal():
         link.release();
         _letGoOf(proc);
         return _NotLaunched(const _NoDeathSignal());
-      case DoorstopExecRan():
+      case CommandParentExecRan():
         return _Launched(proc: proc, link: link, pid: started.pid);
     }
   }
 
-  /// Lets go of a doorstop whose command will not run here: its stdin closed
-  /// (else this process holds the pipe's write end until the [Process] is
-  /// collected) and what it prints drained; its stderr only when nothing has
-  /// read it yet ([stderrTaken]), since a stream is listened to once.
+  /// Lets go of a command parent whose command will not run here: its stdin
+  /// closed (else this process holds the pipe's write end until the [Process]
+  /// is collected) and what it prints drained; its stderr only when nothing
+  /// has read it yet ([stderrTaken]), since a stream is listened to once.
   static void _letGoOf(Process proc, {bool stderrTaken = false}) {
     unawaited(proc.stdin.close().then<void>((_) {}, onError: (Object _) {}));
     unawaited(proc.stdout.drain<void>().catchError((Object _) {}));
@@ -1188,9 +1198,9 @@ sealed class _Launch {
 final class _Launched extends _Launch {
   const _Launched({required this.proc, required this.link, required this.pid});
 
-  /// The doorstop: its stdin, stdout and stderr are the command's.
+  /// The command parent: its stdin, stdout and stderr are the command's.
   final Process proc;
-  final DoorstopLink link;
+  final CommandParentLink link;
 
   /// The command's.
   final int pid;
@@ -1229,7 +1239,7 @@ enum ExecTimer {
   /// [Executor.killWait] has passed: a killed command is not waited for.
   kill,
 
-  /// [Executor.killWait] has passed: the doorstop's answer is not waited
+  /// [Executor.killWait] has passed: the command parent's answer is not waited
   /// for (that it started, what a kill left, what is still running).
   answer,
 
@@ -1254,8 +1264,8 @@ final class _EndedByItself extends _Ending {
   final Termination how;
 }
 
-final class _DoorstopLost extends _Ending {
-  const _DoorstopLost();
+final class _CommandParentLost extends _Ending {
+  const _CommandParentLost();
 }
 
 final class _WentSilent extends _Ending {
@@ -1358,10 +1368,10 @@ final class _Capture {
 
 /// Whether [executable] names a file: itself when it has a `/`, else in one
 /// of [path]'s directories. Whether the file may be executed is left to the
-/// doorstop, which asks as the process that will run it. A relative name or
-/// directory is read from [from], the directory the command starts in, as
-/// the exec that starts it reads one. An empty entry is the current folder,
-/// as POSIX has it and as the doorstop's own search reads it.
+/// command parent, which asks as the process that will run it. A relative
+/// name or directory is read from [from], the directory the command starts
+/// in, as the exec that starts it reads one. An empty entry is the current
+/// folder, as POSIX has it and as the command parent's own search reads it.
 bool _onPath(String executable, String path, {required String from}) {
   String at(String p) => p.startsWith('/') ? p : '$from/$p';
   if (executable.contains('/')) return File(at(executable)).existsSync();
