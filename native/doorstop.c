@@ -464,7 +464,9 @@ static int find_on_path(const char *name, char *full, size_t size) {
       struct stat st;
       if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
         if (access(full, X_OK) == 0) return 0;
-        denied = 1;
+        // Only EACCES is "there, but may not be run": a file gone since the
+        // stat, or one that could not be read, is passed over as bash does.
+        if (errno == EACCES) denied = 1;
       }
     }
     if (!end) return denied ? EACCES : ENOENT;
@@ -554,8 +556,9 @@ int main(int argc, char **argv) {
     close(s); close(wake[0]); close(wake[1]); close(ep[0]);
 #ifdef __linux__
     // The doorstop killed from outside takes the command with it (unless
-    // the command changes credentials, which clears this).
-    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    // the command changes credentials, which clears this). Where a sandbox
+    // refuses it, the command does not run without that promise.
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
     if (getppid() != me) _exit(125);
 #endif
     // Ignored dispositions survive exec: give the command the defaults.
