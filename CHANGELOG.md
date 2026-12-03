@@ -55,10 +55,12 @@
 - A program whose file is there but whose interpreter is not (its `#!`
   line, a `#!` line ending in CR, or a binary's loader) says so, as the
   doorstop's own exec found it (exit 126 from `run`, as `/bin/sh` has it),
-  not that there is no such file. A bare name stops at that file on PATH, as
-  bash does ("bad interpreter"), rather than running a later program of the
-  same name; a file it may not run is still skipped, as execvp and bash
-  skip one.
+  not that there is no such file. A bare name is looked for on PATH as bash
+  does: the first regular file that may be executed, passing over folders
+  and files that may not be, then one exec. So it stops at that file, rather
+  than running a later program of the same name, whether its interpreter is
+  missing ("bad interpreter") or may not be run (permission denied). Found
+  only as files that may not be run, it is permission denied, not missing.
 - The folder removed between the start and the exec is reported as a
   missing working directory, not a missing program; one whose place could
   not be read (a path too deep, an ancestor not searchable), or a root that

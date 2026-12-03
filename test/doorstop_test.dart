@@ -180,6 +180,61 @@ void main() {
     expect(r.stderr, contains('is there, but the interpreter'));
   });
 
+  test('a bare name stops at the first file on PATH when its interpreter '
+      'may not be run', () async {
+    final first = Directory('${tree.path}/first')..createSync();
+    final second = Directory('${tree.path}/second')..createSync();
+    // There, but not executable: execve answers EACCES for the script.
+    final interpreter = File('${tree.path}/interpreter')
+      ..writeAsStringSync('#!/bin/sh\n');
+    for (final (dir, body) in [
+      (first, '#!${interpreter.path}\necho first\n'),
+      (second, '#!/bin/sh\necho second\n'),
+    ]) {
+      final f = File('${dir.path}/tool')..writeAsStringSync(body);
+      expect(Process.runSync('chmod', ['+x', f.path]).exitCode, 0);
+    }
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.stdout, isNot(contains('second')));
+    expect(r.stderr, contains('permission denied'));
+  });
+
+  test('a bare name passes over a folder and a file that may not be run, '
+      'to the first program on PATH', () async {
+    final folder = Directory('${tree.path}/a')..createSync();
+    Directory('${folder.path}/tool').createSync();
+    final plain = Directory('${tree.path}/b')..createSync();
+    File('${plain.path}/tool').writeAsStringSync('#!/bin/sh\necho plain\n');
+    final program = Directory('${tree.path}/c')..createSync();
+    final f = File('${program.path}/tool')
+      ..writeAsStringSync('#!/bin/sh\necho program\n');
+    expect(Process.runSync('chmod', ['+x', f.path]).exitCode, 0);
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () =>
+          '${folder.path}:${plain.path}:${program.path}:/usr/bin:/bin',
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.exitCode, 0, reason: r.stderr);
+    expect(r.stdout, 'program\n');
+  });
+
+  test('a bare name found only as a file that may not be run is permission '
+      'denied, not missing', () async {
+    final only = Directory('${tree.path}/only')..createSync();
+    File('${only.path}/tool').writeAsStringSync('#!/bin/sh\necho ran\n');
+    final start = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => '${only.path}:/usr/bin:/bin',
+    ).start(['tool'], taps: ExecTaps.none).result;
+    expect((start as ExecNotStarted).why, contains('permission denied'));
+  });
+
   test('a kill says what it left: nothing, as far as could be seen', () async {
     final running = executor().start([
       '/bin/sh',

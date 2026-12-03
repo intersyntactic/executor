@@ -443,61 +443,59 @@ static int misplaced(const char *root, const char *folder) {
   return 0;
 }
 
-// execve of args[0], looked for on PATH as a shell does when it has no `/`,
-// but with no shell behind it: execvp runs a file with no #! line through
-// /bin/sh (ENOEXEC), and argv here is argv, never a shell. Each attempt is
-// made only while the folder is at exactly folder: the check runs before
-// every attempt, not once before the search, because a failed attempt on a
-// slow mount (automount, NFS, FUSE) can stall, and a rename during that stall
-// would otherwise go unseen.
-// Returns only on failure: a sentinel from misplaced; kNoInterpreter when a
-// file that is there failed with ENOENT or ENOTDIR, so what is missing is the
-// interpreter it names (or a folder on its path), and the search stops at it
-// rather than run a later program of the same name, as bash does ("bad
-// interpreter"); EACCES if any candidate was found but refused (skipped, as
-// execvp and bash skip a file they may not run); else the last error. An
-// interpreter that is there but may not be run also fails with EACCES, which
-// cannot be told from a candidate that may not be run without reading the
-// file, so that search goes on, as execvp's does.
-static int exec_on_path(char **args, const char *root, const char *folder) {
-  const char *name = args[0];
-  int why;
-  if (strchr(name, '/')) {
-    if ((why = misplaced(root, folder))) return why;
-    execve(name, args, environ);
-    int err = errno;
-    if ((err == ENOENT || err == ENOTDIR) && access(name, F_OK) == 0) return kNoInterpreter;
-    return err;
-  }
+// Finds name on PATH as bash does: the first entry holding a regular file
+// this process may execute, written into full. Returns 0 when found; else
+// EACCES when a regular file of that name was there but may not be run (as
+// bash reports it), else ENOENT. Nothing is executed, so no errno from a
+// failed exec has to be read as "try the next one" or "stop".
+static int find_on_path(const char *name, char *full, size_t size) {
   const char *path = getenv("PATH");
   if (!path) path = "/usr/bin:/bin";
   size_t nlen = strlen(name);
-  int denied = 0, last = ENOENT;
-  const char *p = path;
-  for (;;) {
+  int denied = 0;
+  for (const char *p = path;; ) {
     const char *end = strchr(p, ':');
     size_t dlen = end ? (size_t)(end - p) : strlen(p);
-    char full[4096];
-    // An empty entry is the current folder, as POSIX has it.
-    if (dlen == 0) { if (nlen + 1 > sizeof full) break; memcpy(full, name, nlen + 1); }
-    else {
-      if (dlen + 1 + nlen + 1 > sizeof full) { last = ENAMETOOLONG; goto next; }
-      memcpy(full, p, dlen);
-      full[dlen] = '/';
-      memcpy(full + dlen + 1, name, nlen + 1);
+    // An empty entry is the current folder, as POSIX has it. An entry too
+    // long to make a path from cannot hold the file.
+    if (dlen + 1 + nlen + 1 <= size) {
+      if (dlen == 0) memcpy(full, name, nlen + 1);
+      else { memcpy(full, p, dlen); full[dlen] = '/'; memcpy(full + dlen + 1, name, nlen + 1); }
+      struct stat st;
+      if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
+        if (access(full, X_OK) == 0) return 0;
+        denied = 1;
+      }
     }
-    if ((why = misplaced(root, folder))) return why;
-    execve(full, args, environ);
-    // access() sets errno too: what decides is what execve said.
-    int err = errno;
-    if ((err == ENOENT || err == ENOTDIR) && access(full, F_OK) == 0) return kNoInterpreter;
-    if (err == EACCES) denied = 1;
-    else if (err != ENOENT && err != ENOTDIR) { last = err; break; }
-  next:
-    if (!end) break;
+    if (!end) return denied ? EACCES : ENOENT;
     p = end + 1;
   }
-  return denied ? EACCES : last;
+}
+
+// execve of args[0], found on PATH by find_on_path when it has no `/`, with
+// no shell behind it: execvp runs a file with no #! line through /bin/sh
+// (ENOEXEC), and argv here is argv, never a shell. There is one execve, so
+// any failure is that file's. It is made only while the folder is at exactly
+// folder, checked after the search, which can stall on a slow mount
+// (automount, NFS, FUSE) long enough for a rename.
+// Returns only on failure: a sentinel from misplaced; kNoInterpreter when the
+// file is still there but execve said ENOENT or ENOTDIR, so what is missing
+// is the interpreter it names, or a folder on that interpreter's path (bash's
+// "bad interpreter"); else the search's or execve's errno.
+static int exec_on_path(char **args, const char *root, const char *folder) {
+  const char *file = args[0];
+  char full[PATH_MAX];
+  int why;
+  if (!strchr(file, '/')) {
+    if ((why = find_on_path(file, full, sizeof full))) return why;
+    file = full;
+  }
+  if ((why = misplaced(root, folder))) return why;
+  execve(file, args, environ);
+  // access() sets errno too: what decides is what execve said.
+  int err = errno;
+  if ((err == ENOENT || err == ENOTDIR) && access(file, F_OK) == 0) return kNoInterpreter;
+  return err;
 }
 
 static void start_custody(struct Killing *k, int subtree) {
