@@ -33,8 +33,11 @@
   macos-arm64; once per process it is written into a new folder of that
   process's own in the system temp folder and run once with `--probe`, which
   also says whether it can adopt orphans (`CommandParent.adoptsOrphans`).
-  Anywhere else, or where it cannot run (a `noexec` temp folder), commands
-  are refused with the reason, as on Windows.
+- Breaking: on Windows, on any other platform without a build, and where the
+  command parent cannot run (a `noexec` temp folder), every command is now
+  refused with the reason. 0.3.0 ran them there, on Windows with no process
+  group, so a kill or timeout reached only the command and not what it
+  started.
 - Breaking: `startInOwnGroup`, `GroupProcess`, `ProcessLedger` and
   `groupAlive` are removed (`groupAlive` asked `pgrep` about a group id after
   its leader had been reaped, when the id could be another's;
