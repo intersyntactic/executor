@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
+import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:is_executor/is_executor.dart';
@@ -190,6 +191,41 @@ void main() {
       contains('is there, but the interpreter'),
     );
   });
+
+  test('a binary whose loader is missing says so, not "no file"', () async {
+    // /bin/true with the loader its PT_INTERP names changed to one that is
+    // not there: execve says ENOENT for the loader, as for a #! line.
+    final bytes = File('/bin/true').readAsBytesSync();
+    final elf = ByteData.sublistView(bytes);
+    final phoff = elf.getUint64(0x20, Endian.little);
+    final phentsize = elf.getUint16(0x36, Endian.little);
+    final phnum = elf.getUint16(0x38, Endian.little);
+    int? interpEnd;
+    for (var i = 0; i < phnum; i++) {
+      final ph = phoff + i * phentsize;
+      if (elf.getUint32(ph, Endian.little) == 3) {
+        // p_offset and p_filesz; the path ends with a NUL.
+        interpEnd =
+            elf.getUint64(ph + 8, Endian.little) +
+            elf.getUint64(ph + 0x20, Endian.little) -
+            2;
+      }
+    }
+    if (interpEnd == null) {
+      markTestSkipped('/bin/true here is static: it names no loader');
+      return;
+    }
+    bytes[interpEnd] = 0x58; // the path's last character becomes X
+    final binary = File('${tree.path}/no-loader')..writeAsBytesSync(bytes);
+    expect(Process.runSync('chmod', ['+x', binary.path]).exitCode, 0);
+    final start = await executor().start([
+      './no-loader',
+    ], taps: ExecTaps.none).result;
+    expect(start, isA<ExecNotStarted>());
+    final why = (start as ExecNotStarted).why;
+    expect(why, contains('is there, but the interpreter'));
+    expect(why, isNot(contains('no file')));
+  }, testOn: 'linux');
 
   test('a bare name stops at the first file on PATH, as the check found '
       'it, even when its interpreter is missing', () async {

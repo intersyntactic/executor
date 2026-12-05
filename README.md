@@ -48,7 +48,12 @@ the system refuses the death signal this rests on, commands are not run.
 
 What a kill left, and what a run left running, are what could be seen: a
 scan of running processes observes, it does not prove. `ExecResult.cleanup`
-and `ExecResult.leftovers` say so in their types.
+and `ExecResult.leftovers` say so in their types. A process in the command's
+group that changed user (a setuid program) can be seen but not signalled: a
+kill then answers `Incomplete`. On Linux with `/proc` mounted `hidepid=1`,
+other users' processes can be listed but not read, so every kill answers
+`CleanupUnknown`; with `hidepid=2` they cannot be listed at all, and one in
+the command's group is not seen.
 
 The command parent ships inside this package as bytes
 (`lib/src/command_parent_bytes.g.dart`, built by
