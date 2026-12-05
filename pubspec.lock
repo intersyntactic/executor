@@ -153,6 +153,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.1.0"
+  is_relative_path_vocabulary:
+    dependency: "direct main"
+    description:
+      name: is_relative_path_vocabulary
+      sha256: "909494ba5d1a00d54bcbc64b5430509a93f69c143c1bf666e27eedf5bc37e6df"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.2.1"
   lints:
     dependency: "direct dev"
     description:

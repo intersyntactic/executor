@@ -1,12 +1,13 @@
-/// Where a command runs. An absolute directory inside the tree is used as
-/// given, not glued onto the root; one outside the tree is refused; and a
-/// missing one is named as the problem, not the program.
+/// Where a command runs. A folder is named relative to the root; one that
+/// resolves outside the tree is refused; and a missing one is named as the
+/// problem, not the program.
 @TestOn('!windows')
 library;
 
 import 'dart:io';
 
 import 'package:is_executor/is_executor.dart';
+import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -20,10 +21,10 @@ void main() {
   });
   tearDown(() => root.deleteSync(recursive: true));
 
-  test('an absolute directory inside the tree is used as given', () async {
+  test('a folder is read from the root', () async {
     final r = await ex.run(
       ['pwd'],
-      workingSubdir: '${root.path}/sub',
+      workingSubdir: RelativePath('sub'),
       taps: ExecTaps.none,
     );
     expect(r.exitCode, 0, reason: r.stderr);
@@ -33,28 +34,19 @@ void main() {
     );
   });
 
-  test('a relative directory is read from the root', () async {
-    final r = await ex.run(['pwd'], workingSubdir: 'sub', taps: ExecTaps.none);
+  test('with no folder named, the command runs in the root', () async {
+    final r = await ex.run(['pwd'], taps: ExecTaps.none);
     expect(r.exitCode, 0, reason: r.stderr);
-    expect(
-      File(r.stdout.trim()).resolveSymbolicLinksSync(),
-      Directory('${root.path}/sub').resolveSymbolicLinksSync(),
-    );
+    expect(r.stdout.trim(), root.resolveSymbolicLinksSync());
   });
 
-  test('the root given absolutely works too', () async {
+  test('a link out of the tree is refused', () async {
+    final away = Directory.systemTemp.createTempSync('cwd_away').absolute;
+    addTearDown(() => away.deleteSync(recursive: true));
+    Link('${root.path}/out').createSync(away.path);
     final r = await ex.run(
       ['pwd'],
-      workingSubdir: root.path,
-      taps: ExecTaps.none,
-    );
-    expect(r.exitCode, 0, reason: r.stderr);
-  });
-
-  test('an absolute directory outside the tree is refused', () async {
-    final r = await ex.run(
-      ['pwd'],
-      workingSubdir: Directory.systemTemp.path,
+      workingSubdir: RelativePath('out'),
       taps: ExecTaps.none,
     );
     expect(r.refused, isTrue);
@@ -77,7 +69,7 @@ void main() {
     );
     final r = await swapping.run(
       ['/usr/bin/touch', 'escaped'],
-      workingSubdir: 'sub',
+      workingSubdir: RelativePath('sub'),
       taps: ExecTaps.none,
     );
     expect(r.refused, isTrue, reason: r.stderr);
@@ -112,8 +104,8 @@ void main() {
     expect(File('${away.path}/escaped').existsSync(), isFalse);
   });
 
-  test('the gate is shown the folder resolved, with no link or `..` in it, '
-      'and the command runs there', () async {
+  test('the gate is shown the folder resolved, with no link in it, and the '
+      'command runs there', () async {
     Link('${root.path}/via').createSync('${root.path}/sub');
     final asked = <ExecRequest>[];
     final showing = Executor(
@@ -125,7 +117,7 @@ void main() {
     );
     final r = await showing.run(
       ['pwd'],
-      workingSubdir: 'sub/../via',
+      workingSubdir: RelativePath('via'),
       taps: ExecTaps.none,
     );
     expect(r.exitCode, 0, reason: r.stderr);
@@ -148,7 +140,7 @@ void main() {
     );
     final r = await swapping.run(
       ['/usr/bin/touch', 'moved'],
-      workingSubdir: 'sub',
+      workingSubdir: RelativePath('sub'),
       taps: ExecTaps.none,
     );
     expect(r.refused, isTrue, reason: r.stderr);
@@ -168,7 +160,7 @@ void main() {
     );
     final r = await swapping.run(
       ['touch', 'moved'],
-      workingSubdir: 'sub',
+      workingSubdir: RelativePath('sub'),
       taps: ExecTaps.none,
     );
     expect(r.refused, isTrue, reason: r.stderr);
@@ -189,7 +181,7 @@ void main() {
     );
     final r = await swapping.run(
       ['/usr/bin/touch', 'ran'],
-      workingSubdir: 'sub',
+      workingSubdir: RelativePath('sub'),
       taps: ExecTaps.none,
     );
     expect(r.exitCode, 0, reason: r.stderr);
@@ -206,7 +198,7 @@ void main() {
       }
       final r = await ex.run(
         ['pwd'],
-        workingSubdir: 'SUB',
+        workingSubdir: RelativePath('SUB'),
         taps: ExecTaps.none,
       );
       expect(r.exitCode, 0, reason: r.stderr);
@@ -216,7 +208,11 @@ void main() {
   test('a folder that cannot be resolved could not start, and is not called '
       'outside the tree', () async {
     Link('${root.path}/loop').createSync('${root.path}/loop');
-    final r = await ex.run(['pwd'], workingSubdir: 'loop', taps: ExecTaps.none);
+    final r = await ex.run(
+      ['pwd'],
+      workingSubdir: RelativePath('loop'),
+      taps: ExecTaps.none,
+    );
     expect(r.refused, isFalse, reason: r.stderr);
     expect(r.stderr, contains('could not be resolved'));
   });
@@ -229,17 +225,22 @@ void main() {
       markTestSkipped('this volume tells Unicode forms apart');
       return;
     }
-    final r = await ex.run(['pwd'], workingSubdir: 'café', taps: ExecTaps.none);
+    final r = await ex.run(
+      ['pwd'],
+      workingSubdir: RelativePath('café'),
+      taps: ExecTaps.none,
+    );
     expect(r.exitCode, 0, reason: r.stderr);
   });
 
   test('a `..` out of the tree is refused', () async {
     final r = await ex.run(
       ['pwd'],
-      workingSubdir: 'sub/../..',
+      workingSubdir: RelativePath('sub/../..'),
       taps: ExecTaps.none,
     );
     expect(r.refused, isTrue);
+    expect(r.stderr, contains('outside the working tree'));
   });
 
   test(
@@ -247,7 +248,7 @@ void main() {
     () async {
       final r = await ex.run(
         ['pwd'],
-        workingSubdir: 'nope',
+        workingSubdir: RelativePath('nope'),
         taps: ExecTaps.none,
       );
       expect(r.exitCode, -1);

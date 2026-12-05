@@ -5,11 +5,19 @@ leader of a process group of its own, so a timeout kills everything it
 started. Moved out of intersyntactic's monorepo so the program driver and the
 monorepo's own tools share one copy.
 
-A working directory must be inside the executor's root. It is resolved once,
-before the consent gate, with
+A working directory is named relative to the executor's root (a
+`RelativePath`) and must resolve inside it. It is resolved once, before the
+consent gate, with
 [is_path_confinement](https://github.com/intersyntactic/path_confinement): the
-gate is shown that path (absolute, with no `.`, `..` or symbolic link in it),
-and the command runs in the folder at exactly that path or not at all.
+gate is shown that path (a `ResolvedFolderPath`: absolute, with no `.`, `..`
+or symbolic link in it), and the command runs in the folder at exactly that
+path or not at all.
+
+A program named without a `/` is looked for only in the absolute folders of
+the command's PATH (a `SearchPath`). An empty or relative entry, which POSIX
+reads as the folder the command runs in, is never searched: a file planted
+there under the name a person approved would otherwise run in place of the
+program they meant.
 
 ## The command parent
 

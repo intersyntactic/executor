@@ -51,15 +51,36 @@ void main() {
   });
 
   test('PATH is the one childPath gives, read at each start', () async {
-    var path = '/usr/bin:/bin';
+    var path = SearchPath.of(['/usr/bin', '/bin'])!;
     final ex = Executor(
       root: root,
       consent: (_) async => true,
       childPath: () => path,
     );
     expect((await envOf(ex))['PATH'], '/usr/bin:/bin');
-    path = '/bin:/usr/bin';
+    path = SearchPath.of(['/bin', '/usr/bin'])!;
     expect((await envOf(ex))['PATH'], '/bin:/usr/bin');
+  });
+
+  test('a search path holds absolute folders only', () {
+    expect(SearchPath.of(['/usr/bin', '/bin'])?.folders, ['/usr/bin', '/bin']);
+    for (final bad in ['', '.', 'bin', '/a:b', '/a\x00b']) {
+      expect(SearchPath.of(['/usr/bin', bad]), isNull, reason: bad);
+    }
+  });
+
+  test("PATH's text keeps its absolute entries and drops the rest", () {
+    expect(SearchPath.absoluteEntriesOf(':/usr/bin::.:bin:/bin:').folders, [
+      '/usr/bin',
+      '/bin',
+    ]);
+    expect(SearchPath.absoluteEntriesOf('').folders, isEmpty);
+  });
+
+  test("this process's PATH has no relative entry", () {
+    for (final d in SearchPath.ofThisProcess().folders) {
+      expect(d, startsWith('/'));
+    }
   });
 
   test("PATH is led by the running Dart binary's directory", () async {

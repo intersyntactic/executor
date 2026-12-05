@@ -1,3 +1,28 @@
+## 0.5.0
+
+Breaking.
+
+- A program named without a `/` is no longer looked for in the folder the
+  command runs in. Before, an empty or relative PATH entry (`:/usr/bin`,
+  `.:/usr/bin`) searched that folder, so a file planted there under an
+  approved name, such as `git`, ran in place of the program a person
+  approved. The command parent now passes over such entries itself, and the
+  library cannot hand it one.
+- `Executor.childPath` returns a `SearchPath`, which holds absolute folders
+  only: `SearchPath.of` refuses an empty or relative folder, and
+  `SearchPath.absoluteEntriesOf` reads PATH's text (a login shell's, say)
+  and drops them. `Executor.ownChildPath` is now `SearchPath.ofThisProcess`.
+- `workingSubdir` is a `RelativePath` (from `is_relative_path_vocabulary`),
+  defaulting to `RelativePath.root`. An absolute folder can no longer be
+  given: name it relative to the root. A `..` is folded by the text before
+  the folder is resolved, so `link/..` is the root, not the folder above the
+  link's target. Build a `RelativePath` from outside text with
+  `RelativePath.parse`, which refuses `/a`; the plain constructor quietly
+  makes it `a`.
+- `ExecRequest.cwd` is a `ResolvedFolderPath`, which only
+  `ResolvedFolderPath.resolve` makes, from a folder that exists: a gate can
+  rely on the path it is shown having been resolved.
+
 ## 0.4.1
 
 - `ExecRequest.display` (and `toString`) shows the folder the command runs
