@@ -1,14 +1,16 @@
 // command_parent: the parent of a command is_executor runs.
 //
-//   command_parent <socket> <root> <folder> <file> <command> [args...]
+//   command_parent <socket> <root> <folder> <file> [args...]
 //                                 run <file> for the host, with
-//                                 <command> [args...] as its argv, refusing
+//                                 <file> [args...] as its argv, refusing
 //                                 it unless the folder it starts in is at
 //                                 exactly <folder>, the path the consent
 //                                 gate was shown (both <root> and <folder>
 //                                 are paths with no symlinks). <file> is
 //                                 what --find answered and the gate was
-//                                 shown: nothing is searched for here.
+//                                 shown: nothing is searched for here, and
+//                                 the program is told that file as its name,
+//                                 so what runs is exactly what was shown.
 //   command_parent --find <name>  print `found <file>` and exit 0, where
 //                                 <file> is the absolute path of what
 //                                 <name> names: itself when it has a `/`
@@ -518,17 +520,19 @@ static int find_file(const char *name, char *full, size_t size) {
   return access(full, X_OK) == 0 ? 0 : EACCES;
 }
 
-// execve of file, with args as its argv, with no shell behind it: execvp
+// execve of args[0], with args as its argv, with no shell behind it: execvp
 // runs a file with no #! line through /bin/sh (ENOEXEC), and argv here is
-// argv, never a shell. file is the one --find answered before the gate, so
-// nothing is searched for: what runs is the file the gate was shown, or
-// nothing. There is one execve, so any failure is that file's. It is made
-// only while the folder is at exactly folder.
+// argv, never a shell. args[0] is the file --find answered before the gate,
+// so nothing is searched for, and the program's name is that file: what
+// runs is exactly what the gate was shown, or nothing. There is one execve,
+// so any failure is that file's. It is made only while the folder is at
+// exactly folder.
 // Returns only on failure: a sentinel from misplaced; kNoInterpreter when the
 // file is still there but execve said ENOENT or ENOTDIR, so what is missing
 // is the interpreter it names, or a folder on that interpreter's path (bash's
 // "bad interpreter"); else execve's errno.
-static int exec_file(const char *file, char **args, const char *root, const char *folder) {
+static int exec_file(char **args, const char *root, const char *folder) {
+  const char *file = args[0];
   int why;
   if ((why = misplaced(root, folder))) return why;
   execve(file, args, environ);
@@ -569,7 +573,9 @@ int main(int argc, char **argv) {
     printf("found %s\n", full);
     return 0;
   }
-  if (argc < 6) { fprintf(stderr, "usage: command_parent <socket> <root> <folder> <file> <command> [args...] | --find <name> | --probe\n"); return 125; }
+  // <file> absolute: execve reads a relative one from the folder, which
+  // would be a search after all.
+  if (argc < 5 || argv[4][0] != '/') { fprintf(stderr, "usage: command_parent <socket> <root> <folder> <file> [args...] | --find <name> | --probe (<file> absolute)\n"); return 125; }
   close_from(3);  // whatever the host left open beyond stdio is not ours to hold
   s = socket(AF_UNIX, SOCK_STREAM, 0);
   struct sockaddr_un a;
@@ -626,7 +632,7 @@ int main(int argc, char **argv) {
     // command runs is beyond any check made at its start; this one closes the
     // gap between the gate and the exec, up to the few instructions from the
     // check to execve.
-    int e = exec_file(argv[4], argv + 5, argv[2], argv[3]);
+    int e = exec_file(argv + 4, argv[2], argv[3]);
     (void)!write(ep[1], &e, sizeof e);
     _exit(e == ENOENT ? 127 : 126);
   }

@@ -131,13 +131,27 @@ void main() {
     expect(found.stdout, 'found $folder/./here-only\n');
   });
 
-  test('the command parent runs the file it is given and searches for '
-      'nothing, with the name as typed as argv[0]', () async {
-    // A planted file under the name, on an empty PATH entry: a search would
-    // find it; the given file is /bin/sh, which prints the name it was given.
+  test('the command parent refuses a file that is not absolute, which execve '
+      'would read from the folder', () async {
+    final marker = '${tree.path}/ran';
     final planted = File('${tree.path}/here-only')
-      ..writeAsStringSync('#!/bin/sh\necho planted\n');
+      ..writeAsStringSync('#!/bin/sh\ntouch $marker\n');
     expect(Process.runSync('chmod', ['+x', planted.path]).exitCode, 0);
+    final parent = await installCommandParent() as CommandParent;
+    final folder = tree.resolveSymbolicLinksSync();
+    final r = Process.runSync(parent.path, [
+      '${tree.path}/no-socket',
+      folder,
+      folder,
+      'here-only',
+    ], workingDirectory: folder);
+    expect(r.exitCode, 125);
+    expect(File(marker).existsSync(), isFalse);
+  });
+
+  test('the command parent runs the file it is given with that file as '
+      'argv[0]', () async {
+    // /bin/sh prints the name it was given.
     final parent = await installCommandParent() as CommandParent;
     final folder = tree.resolveSymbolicLinksSync();
     final socketFolder = Directory.systemTemp.createTempSync('cp_file_');
@@ -148,17 +162,9 @@ void main() {
     );
     final proc = await Process.start(
       parent.path,
-      [
-        '${socketFolder.path}/s',
-        folder,
-        folder,
-        '/bin/sh',
-        'here-only',
-        '-c',
-        r'echo "$0"',
-      ],
+      ['${socketFolder.path}/s', folder, folder, '/bin/sh', '-c', r'echo "$0"'],
       workingDirectory: folder,
-      environment: {'PATH': ':/usr/bin:/bin', 'PWD': folder},
+      environment: {'PATH': '/usr/bin:/bin', 'PWD': folder},
     );
     final printed = proc.stdout.transform(utf8.decoder).join();
     final socket = await server.first;
@@ -178,7 +184,7 @@ void main() {
     socket.write('release\n');
     await socket.flush();
     expect(await proc.exitCode, 0);
-    expect(await printed, 'here-only\n');
+    expect(await printed, '/bin/sh\n');
     socket.destroy();
     await server.close();
   });
@@ -204,7 +210,8 @@ void main() {
     expect(asked.single.argv, ['echo', 'real']);
   });
 
-  test('a program is told the name it was typed as', () async {
+  test('a program is told the file it runs as as its name, as the gate was '
+      'shown', () async {
     final asked = <ExecRequest>[];
     final r = await Executor(
       root: tree,
@@ -214,9 +221,15 @@ void main() {
       },
     ).run(['sh', '-c', r'echo "$0"'], taps: ExecTaps.none);
     expect(r.exitCode, 0, reason: r.stderr);
-    expect(r.stdout, 'sh\n');
-    expect(asked.single.program.path, startsWith('/'));
     expect(asked.single.program.path, endsWith('/sh'));
+    expect(r.stdout, '${asked.single.program.path}\n');
+    expect(
+      asked.single.display,
+      endsWith(
+        ': ${asked.single.program.path} -c '
+        r'"echo \"$0\""',
+      ),
+    );
   });
 
   test('a folder, or a file that may not be run, named with a `/` is refused '

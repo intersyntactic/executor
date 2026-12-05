@@ -48,9 +48,9 @@ typedef ConsentGate = Future<bool> Function(ExecRequest request);
 
 /// What would run, and where.
 class ExecRequest {
-  /// The command as it was given. Its first element, the program's name as
-  /// typed, is what the program is told it was called; [program] is the
-  /// file that runs.
+  /// The command as it was given. Its first element is the name that was
+  /// looked for; the program runs as [program], which is also the name it
+  /// is told it was called, and the rest as its arguments.
   final List<String> argv;
 
   /// The folder the command runs in, as one look before the gate resolved
@@ -1101,7 +1101,9 @@ class Executor {
     try {
       proc = await Process.start(
         commandParent,
-        [socketPath, realRoot.path, cwd.path, program.path, ...argv],
+        // The file is the program's argv[0] too: what runs is exactly what
+        // the gate was shown.
+        [socketPath, realRoot.path, cwd.path, program.path, ...argv.skip(1)],
         workingDirectory: cwd.path,
         // PWD too: a shell sets it from the directory it starts in, and a
         // command exec'd directly would otherwise inherit this process's.

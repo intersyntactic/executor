@@ -11,8 +11,13 @@ Breaking.
   (`command_parent --find`), as the user it runs as, so a file it may not
   execute is passed over as before. A program that may not be run, and one
   that is not there, are now refused before the gate is asked.
-- The command parent runs exactly the file the gate was shown, with the name
-  as typed as its `argv[0]`, and no longer searches PATH when it execs.
+- The command parent runs exactly the file the gate was shown, and no
+  longer searches PATH when it execs.
+- A program is told the file as its name (`argv[0]`), not the name typed:
+  `git` runs as `/usr/bin/git`. A program that changes what it does by its
+  name (a shell called `-bash` runs as a login shell; busybox picks a tool)
+  could otherwise behave differently from two commands the gate showed the
+  same way. Run under the executor, such a name no longer does that.
 - `ExecRequest` has a `program` (a `ProgramFile`, required), and its
   `display` starts with that file. `ProgramFile.existing` makes one from an
   absolute path to a file, for a gate's own tests.

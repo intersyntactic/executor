@@ -21,7 +21,7 @@ runs in, is never searched. The gate is shown that file (a `ProgramFile`) in
 place of the name, so a person approving `git status` sees
 `/usr/bin/git status`, or `/repo/bin/git status` when a folder inside the
 tree is first on PATH. The command parent then runs exactly that file, with
-the name as typed as its `argv[0]`, and searches for nothing. The file's
+that file as its `argv[0]` too, and searches for nothing. The file's
 contents can still change between the gate and the exec.
 
 ## The command parent
