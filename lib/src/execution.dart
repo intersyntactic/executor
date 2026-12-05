@@ -335,13 +335,16 @@ final class ResolvedFolderPath {
   final String path;
 
   /// [folder] resolved, or null when no folder is there or it cannot be
-  /// resolved (a loop of links).
+  /// resolved (a loop of links). The two are not told apart: a run that
+  /// needs to say which resolves once and asks [_existing] itself.
   static ResolvedFolderPath? resolve(Directory folder) {
     final path = _resolved(folder);
-    return path != null && Directory(path).existsSync()
-        ? ResolvedFolderPath._(path)
-        : null;
+    return path == null ? null : _existing(path);
   }
+
+  /// [resolved], a path already resolved, when a folder is at it.
+  static ResolvedFolderPath? _existing(String resolved) =>
+      Directory(resolved).existsSync() ? ResolvedFolderPath._(resolved) : null;
 
   @override
   bool operator ==(Object other) =>
@@ -754,9 +757,8 @@ class Executor {
     final argv = List<String>.unmodifiable(given);
     if (argv.isEmpty || argv.first.trim().isEmpty) return const _NoCommand();
 
-    // An ABSOLUTE directory is taken as given, and still has to be inside the
-    // tree (below). Gluing it onto the root would make a path that passes the
-    // containment check and does not exist.
+    // Named relative to the root; a `..` or a link can still lead out of the
+    // tree, which is judged below once it is resolved.
     final cwd = workingSubdir == RelativePath.root
         ? root
         : Directory('${root.path}/${workingSubdir.value}');
@@ -793,8 +795,8 @@ class Executor {
     // permission denied, and one removed after this as missing. The folder
     // first, because a program named by a relative path is looked for from
     // it.
-    if (!Directory(resolved).existsSync()) return _NoSuchFolder(cwd.path);
-    final folder = ResolvedFolderPath._(resolved);
+    final folder = ResolvedFolderPath._existing(resolved);
+    if (folder == null) return _NoSuchFolder(cwd.path);
     final path = childPath();
     if (!_onPath(argv.first, path, from: folder.path)) {
       return _NoSuchProgram(argv.first);

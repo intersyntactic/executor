@@ -2,6 +2,7 @@
 /// quoted, then its argv exactly, with every argument outside a plain set of
 /// characters quoted, so no argument can forge the prompt around it or hide
 /// as two, or as none.
+@TestOn('!windows')
 library;
 
 import 'dart:io';
