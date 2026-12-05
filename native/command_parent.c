@@ -449,11 +449,12 @@ static int misplaced(const char *root, const char *folder) {
   return 0;
 }
 
-// Finds name on PATH as bash does: the first entry holding a regular file
-// this process may execute, written into full. Returns 0 when found; else
-// EACCES when a regular file of that name was there but may not be run (as
-// bash reports it), else ENOENT. Nothing is executed, so no errno from a
-// failed exec has to be read as "try the next one" or "stop".
+// Finds name on PATH as bash does, but in absolute entries only: the first
+// holding a regular file this process may execute, written into full.
+// Returns 0 when found; else EACCES when a regular file of that name was
+// there but may not be run (as bash reports it), else ENOENT. Nothing is
+// executed, so no errno from a failed exec has to be read as "try the next
+// one" or "stop".
 static int find_on_path(const char *name, char *full, size_t size) {
   const char *path = getenv("PATH");
   if (!path) path = "/usr/bin:/bin";
@@ -462,11 +463,12 @@ static int find_on_path(const char *name, char *full, size_t size) {
   for (const char *p = path;; ) {
     const char *end = strchr(p, ':');
     size_t dlen = end ? (size_t)(end - p) : strlen(p);
-    // An empty entry is the current folder, as POSIX has it. An entry too
-    // long to make a path from cannot hold the file.
-    if (dlen + 1 + nlen + 1 <= size) {
-      if (dlen == 0) memcpy(full, name, nlen + 1);
-      else { memcpy(full, p, dlen); full[dlen] = '/'; memcpy(full + dlen + 1, name, nlen + 1); }
+    // An empty or relative entry would search the folder the command runs
+    // in, where a file planted under an approved name would run in place of
+    // the program meant: it is passed over. An entry too long to make a path
+    // from cannot hold the file.
+    if (dlen > 0 && p[0] == '/' && dlen + 1 + nlen + 1 <= size) {
+      memcpy(full, p, dlen); full[dlen] = '/'; memcpy(full + dlen + 1, name, nlen + 1);
       struct stat st;
       if (stat(full, &st) == 0 && S_ISREG(st.st_mode)) {
         if (access(full, X_OK) == 0) return 0;

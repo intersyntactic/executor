@@ -28,6 +28,9 @@ import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
 import 'package:is_path_confinement/is_path_confinement.dart';
+import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
+
+import 'search_path.dart';
 
 import 'command_parent.dart';
 import 'outcome.dart';
@@ -48,11 +51,10 @@ class ExecRequest {
   final List<String> argv;
 
   /// The folder the command runs in, as one look before the gate resolved
-  /// it: absolute, with no `.`, `..` or symbolic link in it. The command
-  /// runs in the folder at exactly this path, or not at all. The folder's
-  /// contents, and the program [argv] names, can still change before it
-  /// starts.
-  final Directory cwd;
+  /// it. The command runs in the folder at exactly this path, or not at
+  /// all. The folder's contents, and the program [argv] names, can still
+  /// change before it starts.
+  final ResolvedFolderPath cwd;
 
   /// There is ONE description of a command here, [argv] in [cwd]: what
   /// [Executor.run] executes, and where, is what `display` shows a person. A
@@ -300,38 +302,59 @@ final class _RealRoot {
 
   /// [root] resolved, or null when it cannot be (a loop of links).
   static _RealRoot? of(Directory root) {
-    try {
-      return _RealRoot._(canonicaliseExisting(root.absolute.path));
-    } on FileSystemException {
-      return null;
-    }
+    final path = _resolved(root);
+    return path == null ? null : _RealRoot._(path);
   }
 
-  /// Whether [folder] is this root or below it, by its path alone: both were
-  /// resolved before the gate, and neither is looked up again here.
-  /// Only `/` ends in a slash once resolved.
-  bool holds(_RealFolder folder) {
+  /// Whether [folder], a resolved path, is this root or below it, by its
+  /// path alone: both were resolved before the gate, and neither is looked
+  /// up again here. Only `/` ends in a slash once resolved.
+  bool holds(String folder) {
     final below = path.endsWith('/') ? path : '$path/';
-    return folder.path == path || folder.path.startsWith(below);
+    return folder == path || folder.startsWith(below);
   }
 }
 
-/// The working directory with its symbolic links resolved, as one look
-/// before the gate found it: the path the gate is shown, and the only path
-/// the command parent will run the command at.
-final class _RealFolder {
-  const _RealFolder._(this.path);
+/// [dir] made absolute with its symbolic links followed, as far as it exists,
+/// or null when it cannot be (a loop of links).
+String? _resolved(Directory dir) {
+  try {
+    return canonicaliseExisting(dir.absolute.path);
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// The path of a folder that existed when one look resolved it: absolute,
+/// with no `.`, `..` or symbolic link in it. The folder at this path can
+/// still be moved, or a folder on the way swapped for a link, after that
+/// look; a command is run in the folder at exactly this path or not at all.
+final class ResolvedFolderPath {
+  const ResolvedFolderPath._(this.path);
 
   final String path;
 
-  /// [dir] resolved, or null when it cannot be (a loop of links).
-  static _RealFolder? of(Directory dir) {
-    try {
-      return _RealFolder._(canonicaliseExisting(dir.absolute.path));
-    } on FileSystemException {
-      return null;
-    }
+  /// [folder] resolved, or null when no folder is there or it cannot be
+  /// resolved (a loop of links). The two are not told apart: a run that
+  /// needs to say which resolves once and asks [_existing] itself.
+  static ResolvedFolderPath? resolve(Directory folder) {
+    final path = _resolved(folder);
+    return path == null ? null : _existing(path);
   }
+
+  /// [resolved], a path already resolved, when a folder is at it.
+  static ResolvedFolderPath? _existing(String resolved) =>
+      Directory(resolved).existsSync() ? ResolvedFolderPath._(resolved) : null;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ResolvedFolderPath && other.path == path;
+
+  @override
+  int get hashCode => path.hashCode;
+
+  @override
+  String toString() => path;
 }
 
 /// The working directory, at [folder], resolves outside the tree: by an
@@ -419,23 +442,6 @@ final class _CouldNotStart extends ExecNotStarted {
 
   @override
   String get why => message;
-}
-
-/// The PATH a child gets. Everything else in its environment is this
-/// process's (RULINGS.md, "No sandbox").
-///
-/// PATH is led by the directory of the Dart binary running this process,
-/// when it is one, so a child runs the same SDK as this process rather than
-/// Flutter's `dart` wrapper script, which writes into Flutter's cache on
-/// every call.
-String _childPath() {
-  final exe = File(Platform.resolvedExecutable);
-  // wire-ok: the executable's file name as the OS reports it
-  final viaDart = exe.uri.pathSegments.last == 'dart';
-  return [
-    if (viaDart) exe.parent.path,
-    Platform.environment['PATH'] ?? '/usr/bin:/bin',
-  ].join(':');
 }
 
 /// Who is listening to one run: its output lines and its processes. Every
@@ -541,14 +547,12 @@ class Executor {
   /// output.
   final StartTimer startTimer;
 
-  /// The PATH each child gets, read at each start: [ownChildPath] unless the
-  /// host knows a better one. An app opened from Finder has only macOS's bare
-  /// default, and passes its login shell's.
-  final String Function() childPath;
-
-  /// [childPath]'s default: this process's PATH, led by the directory of the
-  /// Dart binary running it ([_childPath]).
-  static String ownChildPath() => _childPath();
+  /// The PATH each command gets, read at each start:
+  /// [SearchPath.ofThisProcess] unless the host knows a better one. An app
+  /// opened from Finder has only macOS's bare default, and passes its login
+  /// shell's ([SearchPath.absoluteEntriesOf]). Everything else in a
+  /// command's environment is this process's (RULINGS.md, "No sandbox").
+  final SearchPath Function() childPath;
 
   /// How long [beforeSilentKill] may look at a silent command before it is
   /// killed anyway.
@@ -575,7 +579,7 @@ class Executor {
     this.onExited,
     this.beforeSilentKill,
     this.startTimer = realTimer,
-    this.childPath = ownChildPath,
+    this.childPath = SearchPath.ofThisProcess,
     this.containment = installCommandParent,
   });
 
@@ -608,7 +612,7 @@ class Executor {
   /// it that way; [start] keeps it apart.
   Future<ExecResult> run(
     List<String> argv, {
-    String? workingSubdir,
+    RelativePath workingSubdir = RelativePath.root,
     Duration? quiet,
     required ExecTaps taps,
   }) async => _asResult(
@@ -633,7 +637,7 @@ class Executor {
   Future<ExecResult> runWithInput(
     List<String> argv, {
     required String input,
-    String? workingSubdir,
+    RelativePath workingSubdir = RelativePath.root,
     Duration? quiet,
     required ExecTaps taps,
   }) async => _asResult(
@@ -666,7 +670,7 @@ class Executor {
   Running start(
     List<String> argv, {
     String? input,
-    String? workingSubdir,
+    RelativePath workingSubdir = RelativePath.root,
     Duration? quiet,
     int? maxOutputBytes,
     required ExecTaps taps,
@@ -735,7 +739,7 @@ class Executor {
 
   Future<ExecStart> _start(
     List<String> given, {
-    required String? workingSubdir,
+    required RelativePath workingSubdir,
     required Duration? quiet,
     required ExecTaps taps,
     required String? input,
@@ -753,14 +757,11 @@ class Executor {
     final argv = List<String>.unmodifiable(given);
     if (argv.isEmpty || argv.first.trim().isEmpty) return const _NoCommand();
 
-    // An ABSOLUTE directory is taken as given, and still has to be inside the
-    // tree (below). Gluing it onto the root would make a path that passes the
-    // containment check and does not exist.
-    final cwd = workingSubdir == null || workingSubdir.isEmpty
+    // Named relative to the root; a `..` or a link can still lead out of the
+    // tree, which is judged below once it is resolved.
+    final cwd = workingSubdir == RelativePath.root
         ? root
-        : workingSubdir.startsWith('/')
-        ? Directory(workingSubdir)
-        : Directory('${root.path}/$workingSubdir');
+        : Directory('${root.path}/${workingSubdir.value}');
     // The root, resolved once and before any wait: the command parent later
     // judges the folder it holds against this, and a root resolved again
     // after a wait (the install, the gate) would follow a root swapped during
@@ -781,25 +782,27 @@ class Executor {
     // not at all. Judged inside the tree here so a person is not asked to
     // approve a command the command parent would refuse; the command
     // parent's check, on the folder itself, is the one that decides.
-    final folder = _RealFolder.of(cwd);
-    if (folder == null) {
+    final resolved = _resolved(cwd);
+    if (resolved == null) {
       return _CouldNotStart(
         'the working directory ${cwd.path} could not be resolved',
       );
     }
-    if (!realRoot.holds(folder)) return _OutsideTree(cwd.path);
+    if (!realRoot.holds(resolved)) return _OutsideTree(cwd.path);
     // Asked before the gate, so nobody is asked to approve a program with no
     // file at all. Not the last word: the command parent's search wants a
     // file it may execute, so one that may not be run is reported as
     // permission denied, and one removed after this as missing. The folder
-    // first, because a relative program is looked for from it.
-    if (!Directory(folder.path).existsSync()) return _NoSuchFolder(cwd.path);
+    // first, because a program named by a relative path is looked for from
+    // it.
+    final folder = ResolvedFolderPath._existing(resolved);
+    if (folder == null) return _NoSuchFolder(cwd.path);
     final path = childPath();
     if (!_onPath(argv.first, path, from: folder.path)) {
       return _NoSuchProgram(argv.first);
     }
 
-    final request = ExecRequest(argv: argv, cwd: Directory(folder.path));
+    final request = ExecRequest(argv: argv, cwd: folder);
     // The gate is asked before [start] returns, so no kill can come before
     // it; one can come while it is waited for, since a person can take a
     // while to answer.
@@ -1018,8 +1021,8 @@ class Executor {
     String commandParent,
     _RealRoot realRoot,
     List<String> argv,
-    _RealFolder cwd,
-    String path,
+    ResolvedFolderPath cwd,
+    SearchPath path,
   ) async {
     // A folder of this process's own (0700), so nobody else can connect.
     final Directory folder;
@@ -1052,7 +1055,7 @@ class Executor {
         // PWD too: a shell sets it from the directory it starts in, and a
         // command exec'd directly would otherwise inherit this process's.
         // The resolved path, which the command parent requires getcwd to equal.
-        environment: {'PATH': path, 'PWD': cwd.path},
+        environment: {'PATH': path.asVariable, 'PWD': cwd.path},
         runInShell: false, // argv is argv, and there is no other way in
       );
     } on ProcessException catch (e) {
@@ -1385,17 +1388,15 @@ final class _Capture {
   }
 }
 
-/// Whether [executable] names a file: itself when it has a `/`, else in one
-/// of [path]'s directories. Whether the file may be executed is left to the
-/// command parent, which asks as the process that will run it. A relative
-/// name or directory is read from [from], the directory the command starts
-/// in, as the exec that starts it reads one. An empty entry is the current
-/// folder, as POSIX has it and as the command parent's own search reads it.
-bool _onPath(String executable, String path, {required String from}) {
-  String at(String p) => p.startsWith('/') ? p : '$from/$p';
-  if (executable.contains('/')) return File(at(executable)).existsSync();
-  return path
-      .split(':')
-      .map((d) => d.isEmpty ? '.' : d)
-      .any((d) => File('${at(d)}/$executable').existsSync());
+/// Whether [executable] names a file: itself when it has a `/`, read from
+/// [from], the folder the command starts in, when it is relative; else in
+/// one of [path]'s folders, all absolute. Whether the file may be executed
+/// is left to the command parent, which asks as the process that will run
+/// it.
+bool _onPath(String executable, SearchPath path, {required String from}) {
+  if (executable.contains('/')) {
+    final at = executable.startsWith('/') ? executable : '$from/$executable';
+    return File(at).existsSync();
+  }
+  return path.folders.any((d) => File('$d/$executable').existsSync());
 }

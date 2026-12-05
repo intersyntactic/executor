@@ -2,6 +2,7 @@
 /// quoted, then its argv exactly, with every argument outside a plain set of
 /// characters quoted, so no argument can forge the prompt around it or hide
 /// as two, or as none.
+@TestOn('!windows')
 library;
 
 import 'dart:io';
@@ -9,38 +10,62 @@ import 'dart:io';
 import 'package:is_executor/is_executor.dart';
 import 'package:test/test.dart';
 
+/// The folders these tests are shown in, resolved.
+late String _root;
+
+/// [name], a folder made under [_root] (a `/` in it is a folder within a
+/// folder), resolved.
+ResolvedFolderPath _at(String name) {
+  Directory('$_root/$name').createSync(recursive: true);
+  return ResolvedFolderPath.resolve(Directory('$_root/$name'))!;
+}
+
 /// The argv part alone, after the folder, which these tests fix.
 String _display(List<String> argv) {
-  final shown = ExecRequest(argv: argv, cwd: Directory('/w')).display;
-  expect(shown, startsWith('in "/w": '));
-  return shown.substring('in "/w": '.length);
+  final shown = ExecRequest(argv: argv, cwd: _at('w')).display;
+  expect(shown, startsWith('in "$_root/w": '));
+  return shown.substring('in "$_root/w": '.length);
 }
 
 void main() {
+  setUp(() {
+    _root = Directory.systemTemp
+        .createTempSync('display_')
+        .resolveSymbolicLinksSync();
+  });
+  tearDown(() => Directory(_root).deleteSync(recursive: true));
+
   test('the folder comes first, quoted', () {
     expect(
-      ExecRequest(
-        argv: ['rm', '-rf', 'build'],
-        cwd: Directory('/repo'),
-      ).display,
-      'in "/repo": rm -rf build',
+      ExecRequest(argv: ['rm', '-rf', 'build'], cwd: _at('repo')).display,
+      'in "$_root/repo": rm -rf build',
     );
   });
 
   test('a folder with a space or a colon ends where its quote ends', () {
     expect(
-      ExecRequest(argv: ['ls'], cwd: Directory('/my repo: x')).display,
-      'in "/my repo: x": ls',
+      ExecRequest(argv: ['ls'], cwd: _at('my repo: x')).display,
+      'in "$_root/my repo: x": ls',
     );
   });
 
   test('a folder with a newline or a quote cannot forge the prompt', () {
     final shown = ExecRequest(
       argv: ['ls'],
-      cwd: Directory('/a\nRun this? [y/N] y"b'),
+      cwd: _at('a\nRun this? [y/N] y"b'),
     ).display;
     expect(shown, isNot(contains('\n')));
-    expect(shown, r'in "/a\nRun this? [y/N] y\"b": ls');
+    expect(shown, 'in "$_root/a${r'\n'}Run this? [y/N] y${r'\"'}b": ls');
+  });
+
+  test('a folder that is not there cannot be resolved', () {
+    expect(ResolvedFolderPath.resolve(Directory('$_root/nope')), isNull);
+  });
+
+  test('a folder is resolved through a link', () {
+    final real = _at('real');
+    Link('$_root/via').createSync(real.path);
+    expect(ResolvedFolderPath.resolve(Directory('$_root/via')), real);
   });
 
   test('plain arguments are shown as they are', () {
@@ -103,8 +128,8 @@ void main() {
 
   test('the folder is escaped as the arguments are', () {
     expect(
-      ExecRequest(argv: ['ls'], cwd: Directory('/a${_c(0x202e)}b')).display,
-      'in "/a${_esc('202e')}b": ls',
+      ExecRequest(argv: ['ls'], cwd: _at('a${_c(0x202e)}b')).display,
+      'in "$_root/a${_esc('202e')}b": ls',
     );
   });
 

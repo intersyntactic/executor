@@ -2,7 +2,7 @@ name: is_executor
 description: >-
   Runs programs in a directory, having asked first, each in a process group
   of its own so a timeout kills everything it started.
-version: 0.4.1
+version: 0.5.0
 repository: https://github.com/intersyntactic/executor
 
 environment:
@@ -10,6 +10,7 @@ environment:
 
 dependencies:
   is_path_confinement: ^0.1.0
+  is_relative_path_vocabulary: ^0.2.1
 
 dev_dependencies:
   crypto: ^3.0.8

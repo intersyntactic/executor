@@ -12,3 +12,4 @@ export 'src/command_parent.dart'
         installCommandParent;
 export 'src/execution.dart';
 export 'src/outcome.dart';
+export 'src/search_path.dart';

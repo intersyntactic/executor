@@ -92,21 +92,57 @@ void main() {
     expect(r.stdout, 'hi\n');
   });
 
-  test(
-    'an empty PATH entry is the working folder, before and at the exec',
-    () async {
-      final tool = File('${tree.path}/here-only')
-        ..writeAsStringSync('#!/bin/sh\necho found\n');
-      expect(Process.runSync('chmod', ['+x', tool.path]).exitCode, 0);
-      final r = await Executor(
-        root: tree,
-        consent: (_) async => true,
-        childPath: () => ':/usr/bin:/bin',
-      ).run(['here-only'], taps: ExecTaps.none);
-      expect(r.exitCode, 0, reason: r.stderr);
-      expect(r.stdout, 'found\n');
-    },
-  );
+  test('a program planted in the working folder does not stand in for the '
+      'one approved, though the host PATH has an empty entry', () async {
+    final planted = File('${tree.path}/echo')
+      ..writeAsStringSync('#!/bin/sh\necho planted\n');
+    expect(Process.runSync('chmod', ['+x', planted.path]).exitCode, 0);
+    final r = await Executor(
+      root: tree,
+      consent: (_) async => true,
+      childPath: () => SearchPath.absoluteEntriesOf(':/usr/bin:/bin'),
+    ).run(['echo', 'real'], taps: ExecTaps.none);
+    expect(r.exitCode, 0, reason: r.stderr);
+    expect(r.stdout, 'real\n');
+  });
+
+  test('the command parent passes over an empty or relative PATH entry, '
+      'given one directly', () async {
+    final tool = File('${tree.path}/here-only')
+      ..writeAsStringSync('#!/bin/sh\necho found\n');
+    expect(Process.runSync('chmod', ['+x', tool.path]).exitCode, 0);
+    final parent = await installCommandParent() as CommandParent;
+    final folder = tree.resolveSymbolicLinksSync();
+    for (final path in [':/usr/bin:/bin', '.:/usr/bin:/bin']) {
+      final socketFolder = Directory.systemTemp.createTempSync('cp_path_');
+      addTearDown(() => socketFolder.deleteSync(recursive: true));
+      final server = await ServerSocket.bind(
+        InternetAddress(
+          '${socketFolder.path}/s',
+          type: InternetAddressType.unix,
+        ),
+        0,
+      );
+      final proc = await Process.start(
+        parent.path,
+        ['${socketFolder.path}/s', folder, folder, 'here-only'],
+        workingDirectory: folder,
+        environment: {'PATH': path, 'PWD': folder},
+      );
+      final socket = await server.first;
+      final lines = socket
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
+      // started comes first; the exec's answer is the line after it. ENOENT
+      // is 2 on Linux and macOS.
+      final heard = await lines.take(2).toList();
+      expect(heard.last, 'execfailed 2', reason: 'PATH $path');
+      socket.destroy();
+      await server.close();
+      await proc.exitCode;
+    }
+  });
 
   test('a file with no #! line is not run through a shell', () async {
     // execvp would hand it to /bin/sh (ENOEXEC), and argv is never a shell.
@@ -205,7 +241,8 @@ void main() {
     final r = await Executor(
       root: tree,
       consent: (_) async => true,
-      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+      childPath: () =>
+          SearchPath.of([first.path, second.path, '/usr/bin', '/bin'])!,
     ).run(['tool'], taps: ExecTaps.none);
     expect(r.stdout, isNot(contains('second')));
     expect(r.exitCode, 126, reason: r.stderr);
@@ -226,7 +263,8 @@ void main() {
     final r = await Executor(
       root: tree,
       consent: (_) async => true,
-      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+      childPath: () =>
+          SearchPath.of([first.path, second.path, '/usr/bin', '/bin'])!,
     ).run(['tool'], taps: ExecTaps.none);
     expect(r.stdout, isNot(contains('second')));
     expect(r.exitCode, 126, reason: r.stderr);
@@ -250,7 +288,8 @@ void main() {
     final r = await Executor(
       root: tree,
       consent: (_) async => true,
-      childPath: () => '${first.path}:${second.path}:/usr/bin:/bin',
+      childPath: () =>
+          SearchPath.of([first.path, second.path, '/usr/bin', '/bin'])!,
     ).run(['tool'], taps: ExecTaps.none);
     expect(r.stdout, isNot(contains('second')));
     expect(r.stderr, contains('permission denied'));
@@ -269,8 +308,13 @@ void main() {
     final r = await Executor(
       root: tree,
       consent: (_) async => true,
-      childPath: () =>
-          '${folder.path}:${plain.path}:${program.path}:/usr/bin:/bin',
+      childPath: () => SearchPath.of([
+        folder.path,
+        plain.path,
+        program.path,
+        '/usr/bin',
+        '/bin',
+      ])!,
     ).run(['tool'], taps: ExecTaps.none);
     expect(r.exitCode, 0, reason: r.stderr);
     expect(r.stdout, 'program\n');
@@ -283,7 +327,7 @@ void main() {
     final start = await Executor(
       root: tree,
       consent: (_) async => true,
-      childPath: () => '${only.path}:/usr/bin:/bin',
+      childPath: () => SearchPath.of([only.path, '/usr/bin', '/bin'])!,
     ).start(['tool'], taps: ExecTaps.none).result;
     expect((start as ExecNotStarted).why, contains('permission denied'));
   });

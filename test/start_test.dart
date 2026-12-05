@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:is_executor/is_executor.dart';
+import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
 import 'package:test/test.dart';
 
 import 'support/run_reporting_lines.dart';
@@ -90,7 +91,7 @@ void main() {
     Future<ExecNotStarted> notStarted(
       List<String> argv, {
       ConsentGate? consent,
-      String? workingSubdir,
+      RelativePath workingSubdir = RelativePath.root,
     }) async {
       final running = exec(consent: consent)
           .start(argv, workingSubdir: workingSubdir, taps: ExecTaps.none);
@@ -141,7 +142,7 @@ void main() {
     });
 
     test('a folder outside the tree', () async {
-      final n = await notStarted(['pwd'], workingSubdir: '..');
+      final n = await notStarted(['pwd'], workingSubdir: RelativePath('..'));
       expect(n.why, contains('outside the working tree'));
     });
 
