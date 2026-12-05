@@ -139,13 +139,36 @@ void main() {
     expect(Process.runSync('chmod', ['+x', planted.path]).exitCode, 0);
     final parent = await installCommandParent() as CommandParent;
     final folder = tree.resolveSymbolicLinksSync();
-    final r = Process.runSync(parent.path, [
-      '${tree.path}/no-socket',
+    // A socket that answers, so without the refusal the command parent would
+    // connect and exec the relative file; it is let go once the exec has
+    // been reported either way.
+    final socketFolder = Directory.systemTemp.createTempSync('cp_rel_');
+    addTearDown(() => socketFolder.deleteSync(recursive: true));
+    final server = await ServerSocket.bind(
+      InternetAddress('${socketFolder.path}/s', type: InternetAddressType.unix),
+      0,
+    );
+    final hosts = server.listen((s) {
+      s
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((l) {
+            if (l.startsWith('exited') || l.startsWith('execfailed')) {
+              s.destroy();
+            }
+          });
+    });
+    final proc = await Process.start(parent.path, [
+      '${socketFolder.path}/s',
       folder,
       folder,
       'here-only',
     ], workingDirectory: folder);
-    expect(r.exitCode, 125);
+    final code = await proc.exitCode.timeout(const Duration(seconds: 20));
+    await hosts.cancel();
+    await server.close();
+    expect(code, 125);
     expect(File(marker).existsSync(), isFalse);
   });
 

@@ -499,8 +499,8 @@ static int find_on_path(const char *name, char *full, size_t size) {
 // The absolute file name names, written into full: itself when it has a `/`
 // (read from this process's folder when relative), when it is a regular
 // file this process may execute; else find_on_path's answer. Returns 0, or
-// ENOENT when nothing is there, EACCES when something is but may not be
-// run.
+// stat's errno when it cannot be looked at (ENOENT when nothing is there),
+// EACCES when something is but may not be run.
 static int find_file(const char *name, char *full, size_t size) {
   if (!strchr(name, '/')) return find_on_path(name, full, size);
   if (name[0] == '/') {
@@ -515,7 +515,7 @@ static int find_file(const char *name, char *full, size_t size) {
   // execute. Anything else that is there (a folder, a device) may not be
   // run, as execve would say.
   struct stat st;
-  if (stat(full, &st) != 0) return ENOENT;
+  if (stat(full, &st) != 0) return errno;
   if (!S_ISREG(st.st_mode)) return EACCES;
   return access(full, X_OK) == 0 ? 0 : EACCES;
 }
