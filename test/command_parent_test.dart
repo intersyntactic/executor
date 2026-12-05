@@ -106,42 +106,202 @@ void main() {
     expect(r.stdout, 'real\n');
   });
 
-  test('the command parent passes over an empty or relative PATH entry, '
-      'given one directly', () async {
+  test("the command parent's find passes over an empty or relative PATH "
+      'entry, given one directly', () async {
     final tool = File('${tree.path}/here-only')
       ..writeAsStringSync('#!/bin/sh\necho found\n');
     expect(Process.runSync('chmod', ['+x', tool.path]).exitCode, 0);
     final parent = await installCommandParent() as CommandParent;
     final folder = tree.resolveSymbolicLinksSync();
     for (final path in [':/usr/bin:/bin', '.:/usr/bin:/bin']) {
-      final socketFolder = Directory.systemTemp.createTempSync('cp_path_');
-      addTearDown(() => socketFolder.deleteSync(recursive: true));
-      final server = await ServerSocket.bind(
-        InternetAddress(
-          '${socketFolder.path}/s',
-          type: InternetAddressType.unix,
-        ),
-        0,
-      );
-      final proc = await Process.start(
+      final r = Process.runSync(
         parent.path,
-        ['${socketFolder.path}/s', folder, folder, 'here-only'],
+        ['--find', 'here-only'],
         workingDirectory: folder,
-        environment: {'PATH': path, 'PWD': folder},
+        environment: {'PATH': path},
       );
-      final socket = await server.first;
-      final lines = socket
+      // ENOENT is 2 on Linux and macOS.
+      expect(r.stdout, 'error 2\n', reason: 'PATH $path');
+      expect(r.exitCode, 1);
+    }
+    final found = Process.runSync(parent.path, [
+      '--find',
+      './here-only',
+    ], workingDirectory: folder);
+    expect(found.stdout, 'found $folder/./here-only\n');
+  });
+
+  test('the command parent refuses a file that is not absolute, which execve '
+      'would read from the folder', () async {
+    final marker = '${tree.path}/ran';
+    final planted = File('${tree.path}/here-only')
+      ..writeAsStringSync('#!/bin/sh\ntouch $marker\n');
+    expect(Process.runSync('chmod', ['+x', planted.path]).exitCode, 0);
+    final parent = await installCommandParent() as CommandParent;
+    final folder = tree.resolveSymbolicLinksSync();
+    // A socket that answers, so without the refusal the command parent would
+    // connect and exec the relative file; it is let go once the exec has
+    // been reported either way.
+    final socketFolder = Directory.systemTemp.createTempSync('cp_rel_');
+    addTearDown(() => socketFolder.deleteSync(recursive: true));
+    final server = await ServerSocket.bind(
+      InternetAddress('${socketFolder.path}/s', type: InternetAddressType.unix),
+      0,
+    );
+    final hosts = server.listen((s) {
+      s
           .cast<List<int>>()
           .transform(utf8.decoder)
-          .transform(const LineSplitter());
-      // started comes first; the exec's answer is the line after it. ENOENT
-      // is 2 on Linux and macOS.
-      final heard = await lines.take(2).toList();
-      expect(heard.last, 'execfailed 2', reason: 'PATH $path');
-      socket.destroy();
-      await server.close();
-      await proc.exitCode;
+          .transform(const LineSplitter())
+          .listen((l) {
+            if (l.startsWith('exited') || l.startsWith('execfailed')) {
+              s.destroy();
+            }
+          });
+    });
+    final proc = await Process.start(parent.path, [
+      '${socketFolder.path}/s',
+      folder,
+      folder,
+      'here-only',
+    ], workingDirectory: folder);
+    final code = await proc.exitCode.timeout(const Duration(seconds: 20));
+    await hosts.cancel();
+    await server.close();
+    expect(code, 125);
+    expect(File(marker).existsSync(), isFalse);
+  });
+
+  test('the command parent runs the file it is given with that file as '
+      'argv[0]', () async {
+    // /bin/sh prints the name it was given.
+    final parent = await installCommandParent() as CommandParent;
+    final folder = tree.resolveSymbolicLinksSync();
+    final socketFolder = Directory.systemTemp.createTempSync('cp_file_');
+    addTearDown(() => socketFolder.deleteSync(recursive: true));
+    final server = await ServerSocket.bind(
+      InternetAddress('${socketFolder.path}/s', type: InternetAddressType.unix),
+      0,
+    );
+    final proc = await Process.start(
+      parent.path,
+      ['${socketFolder.path}/s', folder, folder, '/bin/sh', '-c', r'echo "$0"'],
+      workingDirectory: folder,
+      environment: {'PATH': '/usr/bin:/bin', 'PWD': folder},
+    );
+    final printed = proc.stdout.transform(utf8.decoder).join();
+    final socket = await server.first;
+    final lines = StreamIterator(
+      socket
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .transform(const LineSplitter()),
+    );
+    final heard = <String>[];
+    while (await lines.moveNext()) {
+      heard.add(lines.current);
+      if (lines.current.startsWith('exited')) break;
     }
+    expect(heard, contains('running'));
+    expect(heard.last, 'exited 0');
+    socket.write('release\n');
+    await socket.flush();
+    expect(await proc.exitCode, 0);
+    expect(await printed, '/bin/sh\n');
+    socket.destroy();
+    await server.close();
+  });
+
+  test('the gate is shown the file that runs, so a program planted in an '
+      'absolute PATH folder inside the tree shows where it is', () async {
+    final bin = Directory('${tree.path}/bin')..createSync();
+    final planted = File('${bin.path}/echo')
+      ..writeAsStringSync('#!/bin/sh\necho planted\n');
+    expect(Process.runSync('chmod', ['+x', planted.path]).exitCode, 0);
+    final asked = <ExecRequest>[];
+    final r = await Executor(
+      root: tree,
+      consent: (req) async {
+        asked.add(req);
+        return false;
+      },
+      childPath: () => SearchPath.of([bin.path, '/usr/bin', '/bin'])!,
+    ).run(['echo', 'real'], taps: ExecTaps.none);
+    expect(r.refused, isTrue);
+    expect(asked.single.program.path, planted.path);
+    expect(asked.single.display, endsWith(': ${planted.path} real'));
+    expect(asked.single.argv, ['echo', 'real']);
+  });
+
+  test('a program is told the file it runs as as its name, as the gate was '
+      'shown', () async {
+    final asked = <ExecRequest>[];
+    final r = await Executor(
+      root: tree,
+      consent: (req) async {
+        asked.add(req);
+        return true;
+      },
+    ).run(['sh', '-c', r'echo "$0"'], taps: ExecTaps.none);
+    expect(r.exitCode, 0, reason: r.stderr);
+    expect(asked.single.program.path, endsWith('/sh'));
+    expect(r.stdout, '${asked.single.program.path}\n');
+    expect(
+      asked.single.display,
+      endsWith(
+        ': ${asked.single.program.path} -c '
+        r'"echo \"$0\""',
+      ),
+    );
+  });
+
+  test('a program removed while the gate decides is said to be gone, not '
+      'missing from PATH', () async {
+    final bin = Directory('${tree.path}/bin')..createSync();
+    final tool = File('${bin.path}/tool')
+      ..writeAsStringSync('#!/bin/sh\necho ran\n');
+    expect(Process.runSync('chmod', ['+x', tool.path]).exitCode, 0);
+    final r = await Executor(
+      root: tree,
+      consent: (_) async {
+        tool.deleteSync();
+        return true;
+      },
+      childPath: () => SearchPath.of([bin.path, '/usr/bin', '/bin'])!,
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.exitCode, 127);
+    expect(
+      r.stderr,
+      '${tool.path}, the file that was approved, is no longer there',
+    );
+  });
+
+  test('a folder, or a file that may not be run, named with a `/` is refused '
+      'before the gate', () async {
+    Directory('${tree.path}/adir').createSync();
+    File('${tree.path}/plain').writeAsStringSync('#!/bin/sh\necho ran\n');
+    for (final name in ['./adir', './plain']) {
+      var asked = false;
+      final start = await Executor(
+        root: tree,
+        consent: (_) async => asked = true,
+      ).start([name], taps: ExecTaps.none).result;
+      expect((start as ExecNotStarted).why, contains('permission denied'));
+      expect(asked, isFalse, reason: name);
+    }
+  });
+
+  test('a program that may not be run is refused before the gate', () async {
+    final only = Directory('${tree.path}/only')..createSync();
+    File('${only.path}/tool').writeAsStringSync('#!/bin/sh\necho ran\n');
+    var asked = false;
+    final start = await Executor(
+      root: tree,
+      consent: (_) async => asked = true,
+      childPath: () => SearchPath.of([only.path])!,
+    ).start(['tool'], taps: ExecTaps.none).result;
+    expect((start as ExecNotStarted).why, contains('permission denied'));
+    expect(asked, isFalse);
   });
 
   test('a file with no #! line is not run through a shell', () async {

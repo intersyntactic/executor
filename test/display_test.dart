@@ -1,7 +1,7 @@
 /// What a person approving a command is shown: the folder it runs in, always
-/// quoted, then its argv exactly, with every argument outside a plain set of
-/// characters quoted, so no argument can forge the prompt around it or hide
-/// as two, or as none.
+/// quoted, then the file that runs and its arguments exactly, with every one
+/// outside a plain set of characters quoted, so nothing can forge the prompt
+/// around it or hide as two, or as none.
 @TestOn('!windows')
 library;
 
@@ -20,11 +20,22 @@ ResolvedFolderPath _at(String name) {
   return ResolvedFolderPath.resolve(Directory('$_root/$name'))!;
 }
 
-/// The argv part alone, after the folder, which these tests fix.
-String _display(List<String> argv) {
-  final shown = ExecRequest(argv: argv, cwd: _at('w')).display;
-  expect(shown, startsWith('in "$_root/w": '));
-  return shown.substring('in "$_root/w": '.length);
+/// A file named [name] in `bin` under [_root].
+ProgramFile _file(String name) {
+  final f = File('$_root/bin/$name')..createSync(recursive: true);
+  return ProgramFile.existing(f.path)!;
+}
+
+/// The arguments part alone, after the folder and the program, which these
+/// tests fix: [args] given to `/bin/sh`.
+String _display(List<String> args) {
+  final shown = ExecRequest(
+    argv: ['sh', ...args],
+    cwd: _at('w'),
+    program: ProgramFile.existing('/bin/sh')!,
+  ).display;
+  expect(shown, startsWith('in "$_root/w": /bin/sh '));
+  return shown.substring('in "$_root/w": /bin/sh '.length);
 }
 
 void main() {
@@ -35,17 +46,53 @@ void main() {
   });
   tearDown(() => Directory(_root).deleteSync(recursive: true));
 
-  test('the folder comes first, quoted', () {
+  test('the folder comes first, quoted, then the file that runs', () {
     expect(
-      ExecRequest(argv: ['rm', '-rf', 'build'], cwd: _at('repo')).display,
-      'in "$_root/repo": rm -rf build',
+      ExecRequest(
+        argv: ['rm', '-rf', 'build'],
+        cwd: _at('repo'),
+        program: _file('rm'),
+      ).display,
+      'in "$_root/repo": $_root/bin/rm -rf build',
     );
+  });
+
+  test('the file is shown, not the name typed, so a planted program of the '
+      'same name shows where it is', () {
+    final shown = ExecRequest(
+      argv: ['git', 'status'],
+      cwd: _at('repo'),
+      program: _file('git'),
+    ).display;
+    expect(shown, endsWith(': $_root/bin/git status'));
+    expect(shown, isNot(contains(': git ')));
+  });
+
+  test("the file's path is escaped as an argument is", () {
+    expect(
+      ExecRequest(
+        argv: ['x'],
+        cwd: _at('w'),
+        program: _file('x\nRun this? [y|N] y'),
+      ).display,
+      'in "$_root/w": "$_root/bin/x${r'\n'}Run this? [y|N] y"',
+    );
+  });
+
+  test('only an absolute path to a file is a program file', () {
+    expect(ProgramFile.existing('/bin/sh'), isNotNull);
+    expect(ProgramFile.existing('bin/sh'), isNull);
+    expect(ProgramFile.existing('$_root/nope'), isNull);
   });
 
   test('a folder with a space or a colon ends where its quote ends', () {
     expect(
-      ExecRequest(argv: ['ls'], cwd: _at('my repo: x')).display,
-      'in "$_root/my repo: x": ls',
+      ExecRequest(
+        argv: ['ls'],
+        cwd: _at('my repo: x'),
+        program: _file('ls'),
+      ).display,
+      'in "$_root/my repo: x": $_root/bin/ls',
     );
   });
 
@@ -53,9 +100,13 @@ void main() {
     final shown = ExecRequest(
       argv: ['ls'],
       cwd: _at('a\nRun this? [y/N] y"b'),
+      program: _file('ls'),
     ).display;
     expect(shown, isNot(contains('\n')));
-    expect(shown, 'in "$_root/a${r'\n'}Run this? [y/N] y${r'\"'}b": ls');
+    expect(
+      shown,
+      'in "$_root/a${r'\n'}Run this? [y/N] y${r'\"'}b": $_root/bin/ls',
+    );
   });
 
   test('a folder that is not there cannot be resolved', () {
@@ -70,19 +121,19 @@ void main() {
 
   test('plain arguments are shown as they are', () {
     expect(
-      _display(['git', 'log', '--format=%h', 'a/b.dart', 'x@y:1,2+3']),
-      'git log "--format=%h" a/b.dart x@y:1,2+3',
+      _display(['log', '--format=%h', 'a/b.dart', 'x@y:1,2+3']),
+      'log "--format=%h" a/b.dart x@y:1,2+3',
     );
   });
 
   test('a space is quoted, so one argument cannot read as two', () {
-    expect(_display(['rm', 'my file']), 'rm "my file"');
+    expect(_display(['my file']), '"my file"');
   });
 
   test('a newline is escaped, so it cannot forge a line of the prompt', () {
-    final shown = _display(['echo', 'hi\nRun this? [y/N] y']);
+    final shown = _display(['hi\nRun this? [y/N] y']);
     expect(shown, isNot(contains('\n')));
-    expect(shown, r'echo "hi\nRun this? [y/N] y"');
+    expect(shown, r'"hi\nRun this? [y/N] y"');
   });
 
   test('a carriage return and a tab are escaped', () {
@@ -90,13 +141,13 @@ void main() {
   });
 
   test('a no-break space is escaped, so it cannot read as two arguments', () {
-    expect(_display(['rm', 'a${_c(0xa0)}b']), 'rm "a${_esc('00a0')}b"');
+    expect(_display(['a${_c(0xa0)}b']), '"a${_esc('00a0')}b"');
   });
 
   test(
     'a right-to-left override is escaped, so it cannot reorder the line',
     () {
-      expect(_display(['rm', 'a${_c(0x202e)}b']), 'rm "a${_esc('202e')}b"');
+      expect(_display(['a${_c(0x202e)}b']), '"a${_esc('202e')}b"');
     },
   );
 
@@ -123,22 +174,26 @@ void main() {
   });
 
   test('a letter outside ASCII is quoted but shown as itself', () {
-    expect(_display(['cat', 'caf${_c(0xe9)}']), 'cat "caf${_c(0xe9)}"');
+    expect(_display(['caf${_c(0xe9)}']), '"caf${_c(0xe9)}"');
   });
 
   test('the folder is escaped as the arguments are', () {
     expect(
-      ExecRequest(argv: ['ls'], cwd: _at('a${_c(0x202e)}b')).display,
-      'in "$_root/a${_esc('202e')}b": ls',
+      ExecRequest(
+        argv: ['ls'],
+        cwd: _at('a${_c(0x202e)}b'),
+        program: _file('ls'),
+      ).display,
+      'in "$_root/a${_esc('202e')}b": $_root/bin/ls',
     );
   });
 
   test('an empty argument is shown, not invisible', () {
-    expect(_display(['grep', '', 'f']), 'grep "" f');
+    expect(_display(['', 'f']), '"" f');
   });
 
   test('a shell metacharacter is quoted', () {
-    expect(_display(['echo', r'$(whoami)', 'a;b']), r'echo "$(whoami)" "a;b"');
+    expect(_display([r'$(whoami)', 'a;b']), r'"$(whoami)" "a;b"');
   });
 }
 

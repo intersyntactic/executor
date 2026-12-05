@@ -1,11 +1,25 @@
 // command_parent: the parent of a command is_executor runs.
 //
-//   command_parent <socket> <root> <folder> <command> [args...]
-//                                 run the command for the host, refusing it
-//                                 unless the folder it starts in is at
+//   command_parent <socket> <root> <folder> <file> [args...]
+//                                 run <file> for the host, with
+//                                 <file> [args...] as its argv, refusing
+//                                 it unless the folder it starts in is at
 //                                 exactly <folder>, the path the consent
 //                                 gate was shown (both <root> and <folder>
-//                                 are paths with no symlinks)
+//                                 are paths with no symlinks). <file> is
+//                                 what --find answered and the gate was
+//                                 shown: nothing is searched for here, and
+//                                 the program is told that file as its name,
+//                                 so what runs is exactly what was shown.
+//   command_parent --find <name>  print `found <file>` and exit 0, where
+//                                 <file> is the absolute path of what
+//                                 <name> names: itself when it has a `/`
+//                                 (read from this process's folder), else
+//                                 the first file in PATH's absolute entries
+//                                 this process may execute. Else print
+//                                 `error <errno>` (ENOENT, or EACCES when a
+//                                 file of that name is there but may not be
+//                                 run) and exit 1
 //   command_parent --probe        exit 0, printing `subreaper <0|1>`, and on
 //                                 Linux ` deathsignal <0|1>` after it
 //
@@ -482,24 +496,44 @@ static int find_on_path(const char *name, char *full, size_t size) {
   }
 }
 
-// execve of args[0], found on PATH by find_on_path when it has no `/`, with
-// no shell behind it: execvp runs a file with no #! line through /bin/sh
-// (ENOEXEC), and argv here is argv, never a shell. There is one execve, so
-// any failure is that file's. It is made only while the folder is at exactly
-// folder, checked after the search, which can stall on a slow mount
-// (automount, NFS, FUSE) long enough for a rename.
+// The absolute file name names, written into full: itself when it has a `/`
+// (read from this process's folder when relative), when it is a regular
+// file this process may execute; else find_on_path's answer. Returns 0, or
+// stat's errno when it cannot be looked at (ENOENT when nothing is there),
+// EACCES when something is but may not be run.
+static int find_file(const char *name, char *full, size_t size) {
+  if (!strchr(name, '/')) return find_on_path(name, full, size);
+  if (name[0] == '/') {
+    if (strlen(name) + 1 > size) return ENAMETOOLONG;
+    strcpy(full, name);
+  } else {
+    char here[PATH_MAX];
+    if (!getcwd(here, sizeof here)) return errno;
+    if ((size_t)snprintf(full, size, "%s/%s", here, name) >= size) return ENAMETOOLONG;
+  }
+  // The same test as a PATH entry's: a regular file this process may
+  // execute. Anything else that is there (a folder, a device) may not be
+  // run, as execve would say.
+  struct stat st;
+  if (stat(full, &st) != 0) return errno;
+  if (!S_ISREG(st.st_mode)) return EACCES;
+  return access(full, X_OK) == 0 ? 0 : EACCES;
+}
+
+// execve of args[0], with args as its argv, with no shell behind it: execvp
+// runs a file with no #! line through /bin/sh (ENOEXEC), and argv here is
+// argv, never a shell. args[0] is the file --find answered before the gate,
+// so nothing is searched for, and the program's name is that file: what
+// runs is exactly what the gate was shown, or nothing. There is one execve,
+// so any failure is that file's. It is made only while the folder is at
+// exactly folder.
 // Returns only on failure: a sentinel from misplaced; kNoInterpreter when the
 // file is still there but execve said ENOENT or ENOTDIR, so what is missing
 // is the interpreter it names, or a folder on that interpreter's path (bash's
-// "bad interpreter"); else the search's or execve's errno.
-static int exec_on_path(char **args, const char *root, const char *folder) {
+// "bad interpreter"); else execve's errno.
+static int exec_file(char **args, const char *root, const char *folder) {
   const char *file = args[0];
-  char full[PATH_MAX];
   int why;
-  if (!strchr(file, '/')) {
-    if ((why = find_on_path(file, full, sizeof full))) return why;
-    file = full;
-  }
   if ((why = misplaced(root, folder))) return why;
   execve(file, args, environ);
   // access() sets errno too: what decides is what execve said.
@@ -532,7 +566,16 @@ int main(int argc, char **argv) {
 #endif
     return 0;
   }
-  if (argc < 5) { fprintf(stderr, "usage: command_parent <socket> <root> <folder> <command> [args...] | --probe\n"); return 125; }
+  if (argc == 3 && !strcmp(argv[1], "--find")) {
+    char full[PATH_MAX];
+    int why = find_file(argv[2], full, sizeof full);
+    if (why) { printf("error %d\n", why); return 1; }
+    printf("found %s\n", full);
+    return 0;
+  }
+  // <file> absolute: execve reads a relative one from the folder, which
+  // would be a search after all.
+  if (argc < 5 || argv[4][0] != '/') { fprintf(stderr, "usage: command_parent <socket> <root> <folder> <file> [args...] | --find <name> | --probe (<file> absolute)\n"); return 125; }
   close_from(3);  // whatever the host left open beyond stdio is not ours to hold
   s = socket(AF_UNIX, SOCK_STREAM, 0);
   struct sockaddr_un a;
@@ -585,11 +628,11 @@ int main(int argc, char **argv) {
     sigaction(SIGCHLD, &dfl, NULL);
     if (setsid() < 0) { int e = errno; (void)!write(ep[1], &e, sizeof e); _exit(126); }
     // Run only in the folder at exactly the path the consent gate was shown
-    // (exec_on_path checks before each attempt). A folder moved while the
+    // (exec_file checks just before the exec). A folder moved while the
     // command runs is beyond any check made at its start; this one closes the
-    // gap between the gate and each exec attempt, up to the few instructions
-    // from the check to execve.
-    int e = exec_on_path(argv + 4, argv[2], argv[3]);
+    // gap between the gate and the exec, up to the few instructions from the
+    // check to execve.
+    int e = exec_file(argv + 4, argv[2], argv[3]);
     (void)!write(ep[1], &e, sizeof e);
     _exit(e == ENOENT ? 127 : 126);
   }
