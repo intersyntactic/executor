@@ -48,25 +48,39 @@ typedef ConsentGate = Future<bool> Function(ExecRequest request);
 
 /// What would run, and where.
 class ExecRequest {
+  /// The command as it was given. Its first element, the program's name as
+  /// typed, is what the program is told it was called; [program] is the
+  /// file that runs.
   final List<String> argv;
 
   /// The folder the command runs in, as one look before the gate resolved
   /// it. The command runs in the folder at exactly this path, or not at
-  /// all. The folder's contents, and the program [argv] names, can still
-  /// change before it starts.
+  /// all. The folder's contents can still change before it starts.
   final ResolvedFolderPath cwd;
 
-  /// There is ONE description of a command here, [argv] in [cwd]: what
-  /// [Executor.run] executes, and where, is what `display` shows a person. A
-  /// second description (a script beside the argv) could disagree with the
-  /// first; with no second description there is nothing to disagree.
-  const ExecRequest({required this.argv, required this.cwd});
+  /// The file that runs: what [argv]'s first element named, found before
+  /// the gate. Nothing is searched for after it, so the command runs this
+  /// file or nothing. Its contents can still change before it starts.
+  final ProgramFile program;
+
+  /// There is ONE description of a command here, [program] with [argv]'s
+  /// arguments in [cwd]: what [Executor.run] executes, and where, is what
+  /// `display` shows a person. A second description (a script beside the
+  /// argv) could disagree with the first; with no second description there
+  /// is nothing to disagree.
+  const ExecRequest({
+    required this.argv,
+    required this.cwd,
+    required this.program,
+  });
 
   /// For a human being asked to approve it, and for a gate deciding without
-  /// one. Renders [cwd] and [argv], the folder and the program and arguments
-  /// exactly as they are executed, never a parallel description of them:
-  /// `in "/path/to/folder": git status`. Input that [Executor.runWithInput]
-  /// writes to the command's stdin is not shown.
+  /// one. Renders [cwd], [program] and [argv]'s arguments, the folder, the
+  /// file and its arguments exactly as they are executed, never a parallel
+  /// description of them: `in "/path/to/folder": /usr/bin/git status`. The
+  /// file, not the name typed, so which of two programs of that name runs is
+  /// shown. Input that [Executor.runWithInput] writes to the command's stdin
+  /// is not shown.
   ///
   /// The folder is always quoted, so where it ends is never in doubt. Each
   /// argument is quoted by an ALLOW-list of plain characters, not a search
@@ -79,7 +93,8 @@ class ExecRequest {
   /// characters (a right-to-left override would reorder what follows), line
   /// and paragraph separators, and every space but the plain one.
   String get display =>
-      'in ${_quoted(cwd.path)}: ${argv.map(_quote).join(' ')}';
+      'in ${_quoted(cwd.path)}: '
+      '${[program.path, ...argv.skip(1)].map(_quote).join(' ')}';
 
   static final RegExp _plain = RegExp(r'^[A-Za-z0-9._/:=@,+-]+$');
 
@@ -389,6 +404,30 @@ final class _NoSuchFolder extends ExecNotStarted {
 
   @override
   String get why => 'the working directory $path does not exist';
+}
+
+/// The absolute path of the file a command runs, found before the gate, and
+/// the only file the command parent will run for it. A program found on
+/// PATH through a symbolic link is the link's path, as PATH named it.
+final class ProgramFile {
+  const ProgramFile._(this.path);
+
+  final String path;
+
+  /// [path] when it is absolute and a file is there, or null.
+  static ProgramFile? existing(String path) =>
+      path.startsWith('/') && File(path).existsSync()
+      ? ProgramFile._(path)
+      : null;
+
+  @override
+  bool operator ==(Object other) => other is ProgramFile && other.path == path;
+
+  @override
+  int get hashCode => path.hashCode;
+
+  @override
+  String toString() => path;
 }
 
 /// No file is there for [program]: none on the PATH the command gets when it
@@ -798,11 +837,15 @@ class Executor {
     final folder = ResolvedFolderPath._existing(resolved);
     if (folder == null) return _NoSuchFolder(cwd.path);
     final path = childPath();
-    if (!_onPath(argv.first, path, from: folder.path)) {
-      return _NoSuchProgram(argv.first);
+    final ProgramFile program;
+    switch (await _find(commandParent, folder, argv.first, path)) {
+      case _Found(:final file):
+        program = file;
+      case _NotFound(:final why):
+        return why;
     }
 
-    final request = ExecRequest(argv: argv, cwd: folder);
+    final request = ExecRequest(argv: argv, cwd: folder, program: program);
     // The gate is asked before [start] returns, so no kill can come before
     // it; one can come while it is waited for, since a person can take a
     // while to answer.
@@ -821,7 +864,14 @@ class Executor {
     final Process proc;
     final CommandParentLink link;
     final int pid;
-    switch (await _startUnder(commandParent, realRoot, argv, folder, path)) {
+    switch (await _startUnder(
+      commandParent,
+      realRoot,
+      program,
+      argv,
+      folder,
+      path,
+    )) {
       case _NotLaunched(:final why):
         return why;
       case _Launched(proc: final p, link: final l, pid: final c):
@@ -1013,13 +1063,14 @@ class Executor {
     );
   }
 
-  /// Starts [argv] under the [commandParent], in [cwd] with [path] as its
-  /// PATH, refused by the command parent unless the folder it holds is at
-  /// exactly [cwd]'s path (and so in [realRoot]), and waits until the command
-  /// parent has said whether the exec succeeded.
+  /// Starts [program] with [argv] as its argv under the [commandParent], in
+  /// [cwd] with [path] as its PATH, refused by the command parent unless the
+  /// folder it holds is at exactly [cwd]'s path (and so in [realRoot]), and
+  /// waits until the command parent has said whether the exec succeeded.
   Future<_Launch> _startUnder(
     String commandParent,
     _RealRoot realRoot,
+    ProgramFile program,
     List<String> argv,
     ResolvedFolderPath cwd,
     SearchPath path,
@@ -1050,7 +1101,7 @@ class Executor {
     try {
       proc = await Process.start(
         commandParent,
-        [socketPath, realRoot.path, cwd.path, ...argv],
+        [socketPath, realRoot.path, cwd.path, program.path, ...argv],
         workingDirectory: cwd.path,
         // PWD too: a shell sets it from the directory it starts in, and a
         // command exec'd directly would otherwise inherit this process's.
@@ -1388,15 +1439,82 @@ final class _Capture {
   }
 }
 
-/// Whether [executable] names a file: itself when it has a `/`, read from
-/// [from], the folder the command starts in, when it is relative; else in
-/// one of [path]'s folders, all absolute. Whether the file may be executed
-/// is left to the command parent, which asks as the process that will run
-/// it.
-bool _onPath(String executable, SearchPath path, {required String from}) {
-  if (executable.contains('/')) {
-    final at = executable.startsWith('/') ? executable : '$from/$executable';
-    return File(at).existsSync();
+/// The file [name] names, as [commandParent] finds it (`--find`) from
+/// [folder] with [path] as its PATH: asked of the program that will run it,
+/// as the user it runs as, so a file it may not execute is passed over as
+/// its exec would pass it over. Before the gate, so nobody is asked to
+/// approve a program with no file, and the gate is shown the file. Bounded
+/// by [Executor.killWait]: a search can stall on a slow mount.
+Future<_Find> _find(
+  String commandParent,
+  ResolvedFolderPath folder,
+  String name,
+  SearchPath path,
+) async {
+  final Process finder;
+  try {
+    finder = await Process.start(
+      commandParent,
+      ['--find', name],
+      workingDirectory: folder.path,
+      environment: {'PATH': path.asVariable},
+      runInShell: false,
+    );
+  } on ProcessException catch (e) {
+    return _NotFound(_CouldNotStart('${e.message}: $name'));
   }
-  return path.folders.any((d) => File('$d/$executable').existsSync());
+  unawaited(finder.stderr.drain<void>());
+  final out = finder.stdout.fold(
+    BytesBuilder(copy: false),
+    (b, chunk) => b..add(chunk),
+  );
+  final int code;
+  try {
+    code = await finder.exitCode.timeout(Executor.killWait);
+  } on TimeoutException {
+    finder.kill(ProcessSignal.sigkill);
+    return _NotFound(_CouldNotStart('looking for $name took too long'));
+  }
+  final String said;
+  try {
+    // Strict: a path decoded loosely would be shown, and run, as a different
+    // file from the one found.
+    said = utf8.decode((await out).takeBytes());
+  } on FormatException {
+    return _NotFound(_CouldNotStart('the file $name names is not UTF-8'));
+  }
+  if (!said.endsWith('\n')) {
+    return _NotFound(_CouldNotStart('no answer on where $name is'));
+  }
+  final line = said.substring(0, said.length - 1);
+  // wire-ok: the command parent's answer to --find
+  if (code == 0 && line.startsWith('found /')) {
+    return _Found(ProgramFile._(line.substring('found '.length)));
+  }
+  // wire-ok: the command parent's answer to --find
+  final errno = line.startsWith('error ')
+      ? int.tryParse(line.substring('error '.length))
+      : null;
+  return _NotFound(switch (errno) {
+    null => _CouldNotStart('no answer on where $name is'),
+    _enoent => _NoSuchProgram(name),
+    final e => _CouldNotStart('${_errnoText(e)}: $name'),
+  });
+}
+
+/// What [_find] found: the file, or why there is none.
+sealed class _Find {
+  const _Find();
+}
+
+final class _Found extends _Find {
+  const _Found(this.file);
+
+  final ProgramFile file;
+}
+
+final class _NotFound extends _Find {
+  const _NotFound(this.why);
+
+  final ExecNotStarted why;
 }

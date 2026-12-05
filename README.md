@@ -13,11 +13,16 @@ gate is shown that path (a `ResolvedFolderPath`: absolute, with no `.`, `..`
 or symbolic link in it), and the command runs in the folder at exactly that
 path or not at all.
 
-A program named without a `/` is looked for only in the absolute folders of
-the command's PATH (a `SearchPath`). An empty or relative entry, which POSIX
-reads as the folder the command runs in, is never searched: a file planted
-there under the name a person approved would otherwise run in place of the
-program they meant.
+The program is found before the consent gate, by the command parent, as the
+user it runs as: a name without a `/` in the absolute folders of the
+command's PATH (a `SearchPath`), the first file there it may execute. An
+empty or relative PATH entry, which POSIX reads as the folder the command
+runs in, is never searched. The gate is shown that file (a `ProgramFile`) in
+place of the name, so a person approving `git status` sees
+`/usr/bin/git status`, or `/repo/bin/git status` when a folder inside the
+tree is first on PATH. The command parent then runs exactly that file, with
+the name as typed as its `argv[0]`, and searches for nothing. The file's
+contents can still change between the gate and the exec.
 
 ## The command parent
 

@@ -1,3 +1,22 @@
+## 0.6.0
+
+Breaking.
+
+- The gate is shown the file that runs, not the name typed:
+  `in "/repo": /usr/bin/git status`. Before, it was shown `git status`, and
+  which file of that name ran depended on a PATH the person never saw: a
+  folder inside the tree first on PATH (`/repo/bin`) let a planted `git` run
+  in place of the system one, unseen.
+- The program is found before the gate by the command parent
+  (`command_parent --find`), as the user it runs as, so a file it may not
+  execute is passed over as before. A program that may not be run, and one
+  that is not there, are now refused before the gate is asked.
+- The command parent runs exactly the file the gate was shown, with the name
+  as typed as its `argv[0]`, and no longer searches PATH when it execs.
+- `ExecRequest` has a `program` (a `ProgramFile`, required), and its
+  `display` starts with that file. `ProgramFile.existing` makes one from an
+  absolute path to a file, for a gate's own tests.
+
 ## 0.5.0
 
 Breaking.
