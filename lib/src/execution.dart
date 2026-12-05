@@ -1463,7 +1463,9 @@ Future<_Find> _find(
   } on ProcessException catch (e) {
     return _NotFound(_CouldNotStart('${e.message}: $name'));
   }
-  unawaited(finder.stderr.drain<void>());
+  // Kept for the one case it explains: no answer, as from a command parent
+  // too old to know --find.
+  final complaint = finder.stderr.transform(utf8.decoder).join();
   final out = finder.stdout.fold(
     BytesBuilder(copy: false),
     (b, chunk) => b..add(chunk),
@@ -1483,9 +1485,17 @@ Future<_Find> _find(
   } on FormatException {
     return _NotFound(_CouldNotStart('the file $name names is not UTF-8'));
   }
-  if (!said.endsWith('\n')) {
-    return _NotFound(_CouldNotStart('no answer on where $name is'));
+  Future<_Find> noAnswer() async {
+    final why = (await complaint.catchError((Object _) => '')).trim();
+    return _NotFound(
+      _CouldNotStart(
+        'no answer on where $name is'
+        '${why.isEmpty ? '' : ': $why'}',
+      ),
+    );
   }
+
+  if (!said.endsWith('\n')) return noAnswer();
   final line = said.substring(0, said.length - 1);
   // wire-ok: the command parent's answer to --find
   if (code == 0 && line.startsWith('found /')) {
@@ -1495,11 +1505,11 @@ Future<_Find> _find(
   final errno = line.startsWith('error ')
       ? int.tryParse(line.substring('error '.length))
       : null;
-  return _NotFound(switch (errno) {
-    null => _CouldNotStart('no answer on where $name is'),
-    _enoent => _NoSuchProgram(name),
-    final e => _CouldNotStart('${_errnoText(e)}: $name'),
-  });
+  return switch (errno) {
+    null => noAnswer(),
+    _enoent => _NotFound(_NoSuchProgram(name)),
+    final e => _NotFound(_CouldNotStart('${_errnoText(e)}: $name')),
+  };
 }
 
 /// What [_find] found: the file, or why there is none.

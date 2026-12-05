@@ -134,7 +134,7 @@ void main() {
   test('the command parent runs the file it is given and searches for '
       'nothing, with the name as typed as argv[0]', () async {
     // A planted file under the name, on an empty PATH entry: a search would
-    // find it; the given file is /bin/echo.
+    // find it; the given file is /bin/sh, which prints the name it was given.
     final planted = File('${tree.path}/here-only')
       ..writeAsStringSync('#!/bin/sh\necho planted\n');
     expect(Process.runSync('chmod', ['+x', planted.path]).exitCode, 0);
@@ -152,9 +152,10 @@ void main() {
         '${socketFolder.path}/s',
         folder,
         folder,
-        '/bin/echo',
+        '/bin/sh',
         'here-only',
-        'hi',
+        '-c',
+        r'echo "$0"',
       ],
       workingDirectory: folder,
       environment: {'PATH': ':/usr/bin:/bin', 'PWD': folder},
@@ -177,7 +178,7 @@ void main() {
     socket.write('release\n');
     await socket.flush();
     expect(await proc.exitCode, 0);
-    expect(await printed, 'hi\n');
+    expect(await printed, 'here-only\n');
     socket.destroy();
     await server.close();
   });
@@ -216,6 +217,21 @@ void main() {
     expect(r.stdout, 'sh\n');
     expect(asked.single.program.path, startsWith('/'));
     expect(asked.single.program.path, endsWith('/sh'));
+  });
+
+  test('a folder, or a file that may not be run, named with a `/` is refused '
+      'before the gate', () async {
+    Directory('${tree.path}/adir').createSync();
+    File('${tree.path}/plain').writeAsStringSync('#!/bin/sh\necho ran\n');
+    for (final name in ['./adir', './plain']) {
+      var asked = false;
+      final start = await Executor(
+        root: tree,
+        consent: (_) async => asked = true,
+      ).start([name], taps: ExecTaps.none).result;
+      expect((start as ExecNotStarted).why, contains('permission denied'));
+      expect(asked, isFalse, reason: name);
+    }
   });
 
   test('a program that may not be run is refused before the gate', () async {
