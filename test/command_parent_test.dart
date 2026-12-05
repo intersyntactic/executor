@@ -255,6 +255,27 @@ void main() {
     );
   });
 
+  test('a program removed while the gate decides is said to be gone, not '
+      'missing from PATH', () async {
+    final bin = Directory('${tree.path}/bin')..createSync();
+    final tool = File('${bin.path}/tool')
+      ..writeAsStringSync('#!/bin/sh\necho ran\n');
+    expect(Process.runSync('chmod', ['+x', tool.path]).exitCode, 0);
+    final r = await Executor(
+      root: tree,
+      consent: (_) async {
+        tool.deleteSync();
+        return true;
+      },
+      childPath: () => SearchPath.of([bin.path, '/usr/bin', '/bin'])!,
+    ).run(['tool'], taps: ExecTaps.none);
+    expect(r.exitCode, 127);
+    expect(
+      r.stderr,
+      '${tool.path}, the file that was approved, is no longer there',
+    );
+  });
+
   test('a folder, or a file that may not be run, named with a `/` is refused '
       'before the gate', () async {
     Directory('${tree.path}/adir').createSync();

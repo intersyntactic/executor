@@ -443,6 +443,17 @@ final class _NoSuchProgram extends ExecNotStarted {
       : 'no program named $program is on the PATH';
 }
 
+/// The file the gate approved, [program], was gone by the exec.
+final class _ProgramGone extends ExecNotStarted {
+  const _ProgramGone(this.program);
+
+  final ProgramFile program;
+
+  @override
+  String get why =>
+      '${program.path}, the file that was approved, is no longer there';
+}
+
 /// [program] is there, but the interpreter it names (its `#!` line, or a
 /// binary's loader) is not. The command parent's child says so, from the exec
 /// it made, so nothing here reads the file again to guess why.
@@ -760,7 +771,7 @@ class Executor {
       _OutsideTree() ||
       _Moved() ||
       _NotApproved() => (-1, true),
-      _NoSuchProgram() => (127, false),
+      _NoSuchProgram() || _ProgramGone() => (127, false),
       _NoInterpreter() => (126, false),
       _NoCommandParent() ||
       _NoDeathSignal() ||
@@ -1170,8 +1181,8 @@ class Executor {
         _letGoOf(proc);
         return _NotLaunched(
           errno == _enoent
-              ? _NoSuchProgram(argv.first)
-              : _CouldNotStart('${_errnoText(errno)}: ${argv.first}'),
+              ? _ProgramGone(program)
+              : _CouldNotStart('${_errnoText(errno)}: ${program.path}'),
         );
       case CommandParentOutsideRoot():
         link.release();
