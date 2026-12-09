@@ -872,9 +872,7 @@ class Executor {
     // to, over a unix socket. dart:io can neither start a process in a new
     // group without detaching it (dart-lang/sdk#22470) nor keep its own
     // children unreaped.
-    final Process proc;
-    final CommandParentLink link;
-    final int pid;
+    final _Launched launched;
     switch (await _startUnder(
       commandParent,
       realRoot,
@@ -885,11 +883,13 @@ class Executor {
     )) {
       case _NotLaunched(:final why):
         return why;
-      case _Launched(proc: final p, link: final l, pid: final c):
-        proc = p;
-        link = l;
-        pid = c;
+      case final _Launched l:
+        launched = l;
     }
+    // Bound here, not assigned in the switch: a closure below captures
+    // `link`, and Dart 3.14.0's arm64 AOT compiler crashes on a captured
+    // final assigned in a switch case (linearscan.cc, AllocateRegisters).
+    final _Launched(:proc, :link, :pid) = launched;
     _observe(() => onStarted?.call(pid, request));
     final processTap = taps.onProcess;
     unawaited(_feedStdin(proc, input));

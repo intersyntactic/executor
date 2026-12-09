@@ -1,3 +1,10 @@
+## 0.6.1
+
+- A program using `Executor` compiles with `dart compile exe` on Dart 3.14.0
+  for arm64. The compiler crashed in its register allocator
+  (`linearscan.cc: 3013: unreachable code`) while compiling the run's start;
+  the code is reshaped so it no longer triggers that. No change in behaviour.
+
 ## 0.6.0
 
 Breaking.
