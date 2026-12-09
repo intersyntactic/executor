@@ -123,14 +123,14 @@ Future<ProcessContainment> _installInto(
     if (chmod.exitCode != 0) {
       return NoCommandParent('could not make ${file.path} runnable');
     }
-    // Read as Latin-1, which decodes any bytes: a build that cannot run here
-    // is handed to /bin/sh, whose complaint quotes the binary, and UTF-8
-    // would throw on it instead of the install being refused.
+    // Malformed bytes are replaced, not thrown on: a build that cannot run
+    // here is handed to /bin/sh, whose complaint quotes the binary, and the
+    // install must be refused, not fail with a FormatException.
     final probe = await Process.run(
       file.path,
       ['--probe'],
-      stdoutEncoding: latin1,
-      stderrEncoding: latin1,
+      stdoutEncoding: const Utf8Codec(allowMalformed: true),
+      stderrEncoding: const Utf8Codec(allowMalformed: true),
     );
     if (probe.exitCode != 0) {
       return NoCommandParent(

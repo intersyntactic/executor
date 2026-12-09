@@ -15,7 +15,11 @@
   each folder only to pass through it.
 - Installing a command parent build that cannot run on this system is
   refused, not thrown as a `FormatException`. The shell's complaint about
-  the file quotes its bytes, and the probe's output was read as UTF-8.
+  the file quotes its bytes, and the probe's output was read as strict
+  UTF-8. A command parent that fails to start, or a `--find` that explains
+  itself, in bytes that are not UTF-8 no longer throws out of `run` either:
+  text that is only shown replaces malformed bytes. A found path is still
+  read strictly.
 
 ## 0.6.1
 

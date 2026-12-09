@@ -1149,7 +1149,9 @@ class Executor {
       final said = await _upTo(
         ExecTimer.answer,
         killWait,
-        proc.stderr.transform(utf8.decoder).join(),
+        // Shown, not parsed: a loader's or a shell's complaint can quote
+        // bytes that are not UTF-8.
+        proc.stderr.transform(const Utf8Decoder(allowMalformed: true)).join(),
       );
       _letGoOf(proc, stderrTaken: true);
       return _NotLaunched(
@@ -1479,7 +1481,11 @@ Future<_Find> _find(
   }
   // Kept for the one case it explains: no answer, as from a command parent
   // too old to know --find.
-  final complaint = finder.stderr.transform(utf8.decoder).join();
+  // Shown, not parsed, so malformed bytes are replaced: strict, a non-UTF-8
+  // complaint would be an error nothing waits for unless the answer is lost.
+  final complaint = finder.stderr
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .join();
   final out = finder.stdout.fold(
     BytesBuilder(copy: false),
     (b, chunk) => b..add(chunk),
