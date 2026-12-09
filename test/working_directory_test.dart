@@ -34,6 +34,19 @@ void main() {
     );
   });
 
+  test('a folder that may be entered but not listed runs', () async {
+    final sub = '${root.path}/sub';
+    expect(Process.runSync('chmod', ['a-r', sub]).exitCode, 0);
+    addTearDown(() => Process.runSync('chmod', ['u+r', sub]));
+    final r = await ex.run(
+      ['/usr/bin/touch', 'ran'],
+      workingSubdir: RelativePath('sub'),
+      taps: ExecTaps.none,
+    );
+    expect(r.exitCode, 0, reason: r.stderr);
+    expect(File('$sub/ran').existsSync(), isTrue);
+  });
+
   test('with no folder named, the command runs in the root', () async {
     final r = await ex.run(['pwd'], taps: ExecTaps.none);
     expect(r.exitCode, 0, reason: r.stderr);

@@ -1,3 +1,19 @@
+## 0.6.2
+
+- On a volume that folds case (Linux ext4 or f2fs with casefold), a folder
+  is no longer refused as "no longer at …, where it was approved" for being
+  spelled the way it is on disk. The command parent compared the folder's
+  name as `getcwd` gave it with the approved path, and `getcwd` answers
+  with whichever spelling was looked up first, by any program. It now
+  walks the approved path from `/` one name at a time, refusing any
+  symlink, and checks that the folder at the end, with the root passed on
+  the way, is the same folder (device and inode) as the one it holds. A
+  root spelled differently from that first lookup had the same problem and
+  is fixed by the same walk. A folder moved, or swapped for a link, since
+  the gate is still refused.
+- A folder that may be entered but not listed still runs: the walk opens
+  each folder only to pass through it.
+
 ## 0.6.1
 
 - A program using `Executor` compiles with `dart compile exe` on Dart 3.14.0

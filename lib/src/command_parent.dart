@@ -269,8 +269,9 @@ final class CommandParentNoFolder extends CommandParentExec {
   const CommandParentNoFolder();
 }
 
-/// Not run: where the folder the command was to run in is could not be read,
-/// so it could not be judged inside the root or not.
+/// Not run: it could not be checked where the folder the command was to run
+/// in is (a folder on its path or above it could not be passed), so it could
+/// not be judged inside the root or not.
 final class CommandParentUnplaced extends CommandParentExec {
   const CommandParentUnplaced();
 }

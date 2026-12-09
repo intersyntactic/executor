@@ -1201,8 +1201,8 @@ class Executor {
         _letGoOf(proc);
         return _NotLaunched(
           _CouldNotStart(
-            'where the working directory ${cwd.path} is could not be read, '
-            'so it could not be judged inside the tree',
+            'it could not be checked where the working directory '
+            '${cwd.path} is, so it could not be judged inside the tree',
           ),
         );
       case CommandParentNoInterpreter():
