@@ -37,8 +37,8 @@
 //       | no-interpreter | no-death-signal
 //                 (the exec, either way. outside: the folder is not in <root>;
 //                 moved: it is in <root>, but not at <folder>;
-//                 no-folder: it is gone; unplaced: where it is could not be
-//                 read; no-interpreter: the program is there, the interpreter
+//                 no-folder: it is gone; unplaced: a folder on <folder>, or
+//                 above the one held, could not be passed; no-interpreter: the program is there, the interpreter
 //                 it names is not; no-death-signal: on Linux, the command
 //                 could not be set to die with the command parent, so it was
 //                 not run)
@@ -89,11 +89,12 @@ static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SI
 #define N_HOST_SIGNALS (sizeof kHostSignals / sizeof kHostSignals[0])
 
 // Sent on the exec-error pipe in place of an errno, which is never negative.
-// kOutside: the folder the command is in was read, and is not inside the
-// root. kNoFolder: that folder has been removed since the start.
-// kNoInterpreter: the program's file is there, but the interpreter it names
-// (its #! line, or a binary's loader) is not. kUnplaced: where the folder is
-// could not be read (too deep for a path, or an ancestor not searchable).
+// kOutside: the folder the command is in is not inside the root, or the
+// root's path no longer leads to a folder. kNoFolder: that folder has been
+// removed since the start. kNoInterpreter: the program's file is there, but
+// the interpreter it names (its #! line, or a binary's loader) is not.
+// kUnplaced: where the folder is could not be checked (a folder on the
+// approved path, or above the one held, could not be passed).
 // kMoved: the folder is inside the root, but not at the path that was shown.
 // kNoDeathSignal (Linux): the command could not be set to die with the
 // command parent (the system refused PR_SET_PDEATHSIG), so it was not run.
@@ -111,6 +112,11 @@ static const int kOutside = -1, kNoFolder = -2, kNoInterpreter = -3, kUnplaced =
 static int same_file(const struct stat *a, const struct stat *b) {
   return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
+
+// Whether a walk's errno says the path no longer leads to a folder free of
+// links (nothing there, a file, or a link), rather than that a step could not
+// be taken.
+static int leads_nowhere(int err) { return err == ENOENT || err == ENOTDIR || err == ELOOP; }
 
 // Walks path, absolute, from / one name at a time, refusing a symlink at any
 // step, and fills end with what is at the end of it. When along is given,
@@ -515,13 +521,14 @@ static int misplaced(const char *root, const char *folder) {
   if (stat(".", &held) != 0) return errno == ENOENT ? kNoFolder : kUnplaced;
   int in_root = 0;
   int root_err = walk(root, &top, NULL, NULL);
-  if (!root_err && walk(folder, &end, &top, &in_root) == 0 && in_root && same_file(&end, &held))
-    return 0;
+  int folder_err = root_err ? 0 : walk(folder, &end, &top, &in_root);
+  if (!root_err && !folder_err && in_root && same_file(&end, &held)) return 0;
   char here[PATH_MAX];
   if (!getcwd(here, sizeof here) && errno == ENOENT) return kNoFolder;
   // The root's path leads to no folder free of links: nothing is inside it.
-  if (root_err == ELOOP || root_err == ENOTDIR || root_err == ENOENT) return kOutside;
-  if (root_err) return kUnplaced;
+  if (root_err) return leads_nowhere(root_err) ? kOutside : kUnplaced;
+  // A step that could not be taken says nothing about where the folder is.
+  if (folder_err && !leads_nowhere(folder_err)) return kUnplaced;
   switch (held_inside(&top)) {
     case 1: return kMoved;
     case 0: return kOutside;

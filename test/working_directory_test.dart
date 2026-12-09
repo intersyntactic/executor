@@ -38,6 +38,13 @@ void main() {
     final sub = '${root.path}/sub';
     expect(Process.runSync('chmod', ['a-r', sub]).exitCode, 0);
     addTearDown(() => Process.runSync('chmod', ['u+r', sub]));
+    try {
+      Directory(sub).listSync();
+      markTestSkipped('this user lists any folder (root): nothing to test');
+      return;
+    } on FileSystemException {
+      // Not listable, as the test needs.
+    }
     final r = await ex.run(
       ['/usr/bin/touch', 'ran'],
       workingSubdir: RelativePath('sub'),

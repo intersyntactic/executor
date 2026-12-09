@@ -1118,7 +1118,8 @@ class Executor {
         workingDirectory: cwd.path,
         // PWD too: a shell sets it from the directory it starts in, and a
         // command exec'd directly would otherwise inherit this process's.
-        // The resolved path, which the command parent requires getcwd to equal.
+        // The resolved path, the one the command parent checks the folder
+        // is at.
         environment: {'PATH': path.asVariable, 'PWD': cwd.path},
         runInShell: false, // argv is argv, and there is no other way in
       );
