@@ -13,6 +13,9 @@
   the gate is still refused.
 - A folder that may be entered but not listed still runs: the walk opens
   each folder only to pass through it.
+- Installing a command parent build that cannot run on this system is
+  refused, not thrown as a `FormatException`. The shell's complaint about
+  the file quotes its bytes, and the probe's output was read as UTF-8.
 
 ## 0.6.1
 

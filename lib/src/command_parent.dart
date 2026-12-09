@@ -123,7 +123,15 @@ Future<ProcessContainment> _installInto(
     if (chmod.exitCode != 0) {
       return NoCommandParent('could not make ${file.path} runnable');
     }
-    final probe = await Process.run(file.path, ['--probe']);
+    // Read as Latin-1, which decodes any bytes: a build that cannot run here
+    // is handed to /bin/sh, whose complaint quotes the binary, and UTF-8
+    // would throw on it instead of the install being refused.
+    final probe = await Process.run(
+      file.path,
+      ['--probe'],
+      stdoutEncoding: latin1,
+      stderrEncoding: latin1,
+    );
     if (probe.exitCode != 0) {
       return NoCommandParent(
         'the command parent at ${file.path} would not run '
