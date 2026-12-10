@@ -1118,7 +1118,8 @@ class Executor {
         workingDirectory: cwd.path,
         // PWD too: a shell sets it from the directory it starts in, and a
         // command exec'd directly would otherwise inherit this process's.
-        // The resolved path, which the command parent requires getcwd to equal.
+        // The resolved path, the one the command parent checks the folder
+        // is at.
         environment: {'PATH': path.asVariable, 'PWD': cwd.path},
         runInShell: false, // argv is argv, and there is no other way in
       );
@@ -1148,7 +1149,9 @@ class Executor {
       final said = await _upTo(
         ExecTimer.answer,
         killWait,
-        proc.stderr.transform(utf8.decoder).join(),
+        // Shown, not parsed: a loader's or a shell's complaint can quote
+        // bytes that are not UTF-8.
+        proc.stderr.transform(const Utf8Decoder(allowMalformed: true)).join(),
       );
       _letGoOf(proc, stderrTaken: true);
       return _NotLaunched(
@@ -1201,8 +1204,8 @@ class Executor {
         _letGoOf(proc);
         return _NotLaunched(
           _CouldNotStart(
-            'where the working directory ${cwd.path} is could not be read, '
-            'so it could not be judged inside the tree',
+            'it could not be checked where the working directory '
+            '${cwd.path} is, so it could not be judged inside the tree',
           ),
         );
       case CommandParentNoInterpreter():
@@ -1478,7 +1481,11 @@ Future<_Find> _find(
   }
   // Kept for the one case it explains: no answer, as from a command parent
   // too old to know --find.
-  final complaint = finder.stderr.transform(utf8.decoder).join();
+  // Shown, not parsed, so malformed bytes are replaced: strict, a non-UTF-8
+  // complaint would be an error nothing waits for unless the answer is lost.
+  final complaint = finder.stderr
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .join();
   final out = finder.stdout.fold(
     BytesBuilder(copy: false),
     (b, chunk) => b..add(chunk),

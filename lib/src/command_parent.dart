@@ -123,7 +123,15 @@ Future<ProcessContainment> _installInto(
     if (chmod.exitCode != 0) {
       return NoCommandParent('could not make ${file.path} runnable');
     }
-    final probe = await Process.run(file.path, ['--probe']);
+    // Malformed bytes are replaced, not thrown on: a build that cannot run
+    // here is handed to /bin/sh, whose complaint quotes the binary, and the
+    // install must be refused, not fail with a FormatException.
+    final probe = await Process.run(
+      file.path,
+      ['--probe'],
+      stdoutEncoding: const Utf8Codec(allowMalformed: true),
+      stderrEncoding: const Utf8Codec(allowMalformed: true),
+    );
     if (probe.exitCode != 0) {
       return NoCommandParent(
         'the command parent at ${file.path} would not run '
@@ -269,8 +277,9 @@ final class CommandParentNoFolder extends CommandParentExec {
   const CommandParentNoFolder();
 }
 
-/// Not run: where the folder the command was to run in is could not be read,
-/// so it could not be judged inside the root or not.
+/// Not run: it could not be checked where the folder the command was to run
+/// in is (a folder on its path or above it could not be passed), so it could
+/// not be judged inside the root or not.
 final class CommandParentUnplaced extends CommandParentExec {
   const CommandParentUnplaced();
 }

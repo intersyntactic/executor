@@ -37,8 +37,8 @@
 //       | no-interpreter | no-death-signal
 //                 (the exec, either way. outside: the folder is not in <root>;
 //                 moved: it is in <root>, but not at <folder>;
-//                 no-folder: it is gone; unplaced: where it is could not be
-//                 read; no-interpreter: the program is there, the interpreter
+//                 no-folder: it is gone; unplaced: a folder on <folder>, or
+//                 above the one held, could not be passed; no-interpreter: the program is there, the interpreter
 //                 it names is not; no-death-signal: on Linux, the command
 //                 could not be set to die with the command parent, so it was
 //                 not run)
@@ -89,23 +89,83 @@ static const int kHostSignals[] = {SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGTSTP, SI
 #define N_HOST_SIGNALS (sizeof kHostSignals / sizeof kHostSignals[0])
 
 // Sent on the exec-error pipe in place of an errno, which is never negative.
-// kOutside: the folder the command is in was read, and is not inside the
-// root. kNoFolder: that folder has been removed since the start.
-// kNoInterpreter: the program's file is there, but the interpreter it names
-// (its #! line, or a binary's loader) is not. kUnplaced: where the folder is
-// could not be read (too deep for a path, or an ancestor not searchable).
+// kOutside: the folder the command is in is not inside the root, or the
+// root's path no longer leads to a folder. kNoFolder: that folder has been
+// removed since the start. kNoInterpreter: the program's file is there, but
+// the interpreter it names (its #! line, or a binary's loader) is not.
+// kUnplaced: where the folder is could not be checked (a folder on the
+// approved path, or above the one held, could not be passed).
 // kMoved: the folder is inside the root, but not at the path that was shown.
 // kNoDeathSignal (Linux): the command could not be set to die with the
 // command parent (the system refused PR_SET_PDEATHSIG), so it was not run.
 static const int kOutside = -1, kNoFolder = -2, kNoInterpreter = -3, kUnplaced = -4,
                  kMoved = -5, kNoDeathSignal = -6;
 
-// Whether path is root or below it; both absolute, neither with symlinks.
-static int inside(const char *path, const char *root) {
-  size_t n = strlen(root);
-  while (n > 1 && root[n - 1] == '/') n--;
-  if (n == 1 && root[0] == '/') return 1;
-  return strncmp(path, root, n) == 0 && (path[n] == 0 || path[n] == '/');
+// Opens a folder to pass through, not to read: one that may be searched but
+// not listed opens too.
+#ifdef __linux__
+#define kWalkFlags (O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+#else
+#define kWalkFlags (O_SEARCH | O_NOFOLLOW | O_CLOEXEC)
+#endif
+
+static int same_file(const struct stat *a, const struct stat *b) {
+  return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+// Whether a walk's errno says the path no longer leads to a folder free of
+// links (nothing there, a file, or a link), rather than that a step could not
+// be taken.
+static int leads_nowhere(int err) { return err == ENOENT || err == ENOTDIR || err == ELOOP; }
+
+// Walks path, absolute, from / one name at a time, refusing a symlink at any
+// step, and fills end with what is at the end of it. When along is given,
+// *seen is set if along is passed on the way (the end included). Returns 0,
+// or errno: ELOOP or ENOTDIR for a link or a file where a folder was.
+// Nothing about the folder's name is compared, so a volume that folds case
+// or Unicode form finds it by any spelling it answers to.
+static int walk(const char *path, struct stat *end, const struct stat *along, int *seen) {
+  if (path[0] != '/') return EINVAL;
+  int fd = open("/", kWalkFlags);
+  if (fd < 0) return errno;
+  for (const char *p = path;;) {
+    if (fstat(fd, end) != 0) { int e = errno; close(fd); return e; }
+    if (along && same_file(end, along)) *seen = 1;
+    while (*p == '/') p++;
+    if (!*p) { close(fd); return 0; }
+    const char *slash = strchr(p, '/');
+    size_t n = slash ? (size_t)(slash - p) : strlen(p);
+    char name[NAME_MAX + 1];
+    if (n > NAME_MAX) { close(fd); return ENAMETOOLONG; }
+    memcpy(name, p, n); name[n] = 0;
+    // A resolved path has neither; one that did could leave the walk.
+    if (!strcmp(name, ".") || !strcmp(name, "..")) { close(fd); return EINVAL; }
+    int next = openat(fd, name, kWalkFlags);
+    int e = errno;
+    close(fd);
+    if (next < 0) return e;
+    fd = next;
+    p += n;
+  }
+}
+
+// Whether the folder this process holds is root or below it, by climbing
+// `..` from it: 1 or 0, or -1 when a step could not be taken.
+static int held_inside(const struct stat *root) {
+  int fd = open(".", kWalkFlags);
+  if (fd < 0) return -1;
+  for (int depth = 0; depth < PATH_MAX / 2; depth++) {
+    struct stat here, up;
+    if (fstat(fd, &here) != 0) break;
+    if (same_file(&here, root)) { close(fd); return 1; }
+    int parent = openat(fd, "..", kWalkFlags);
+    if (parent < 0 || fstat(parent, &up) != 0) { if (parent >= 0) close(parent); break; }
+    close(fd);
+    fd = parent;
+    if (same_file(&here, &up)) { close(fd); return 0; }  // / is its own parent
+  }
+  close(fd);
+  return -1;
 }
 
 enum {
@@ -450,17 +510,30 @@ extern char **environ;
 
 // Where the folder this process holds is now: 0 when it is at exactly
 // folder, the path the consent gate was shown, else the sentinel saying why
-// not. The path can have been swapped for a symlink since the gate, or the
-// folder moved, so the path is not asked again: the folder itself says where
-// it is. getcwd fails with ENOENT for a folder that has been removed; any
-// other failure says only that where it is could not be read. (A removed
-// folder's link count is not 0 on every filesystem: APFS keeps 2.)
+// not. The folder is the one at the end of folder walked with no symlink,
+// with root passed on the way: the same file, not the same spelling, since
+// getcwd on a volume that folds case answers with whichever spelling was
+// looked up first. When it is not, getcwd failing with ENOENT says it has
+// been removed (a removed folder's link count is not 0 on every filesystem:
+// APFS keeps 2), else climbing from it says whether it is still in root.
 static int misplaced(const char *root, const char *folder) {
+  struct stat held, top, end;
+  if (stat(".", &held) != 0) return errno == ENOENT ? kNoFolder : kUnplaced;
+  int in_root = 0;
+  int root_err = walk(root, &top, NULL, NULL);
+  int folder_err = root_err ? 0 : walk(folder, &end, &top, &in_root);
+  if (!root_err && !folder_err && in_root && same_file(&end, &held)) return 0;
   char here[PATH_MAX];
-  if (!getcwd(here, sizeof here)) return errno == ENOENT ? kNoFolder : kUnplaced;
-  if (!inside(here, root)) return kOutside;
-  if (strcmp(here, folder) != 0) return kMoved;
-  return 0;
+  if (!getcwd(here, sizeof here) && errno == ENOENT) return kNoFolder;
+  // The root's path leads to no folder free of links: nothing is inside it.
+  if (root_err) return leads_nowhere(root_err) ? kOutside : kUnplaced;
+  // A step that could not be taken says nothing about where the folder is.
+  if (folder_err && !leads_nowhere(folder_err)) return kUnplaced;
+  switch (held_inside(&top)) {
+    case 1: return kMoved;
+    case 0: return kOutside;
+    default: return kUnplaced;
+  }
 }
 
 // Finds name on PATH as bash does, but in absolute entries only: the first
