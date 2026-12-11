@@ -31,6 +31,21 @@ import 'package:test/test.dart';
 
 import 'support/run_reporting_lines.dart';
 
+/// A shell script standing in for this platform's command parent, answering
+/// each argument as the [cases] of a `case "$1"`.
+Map<Abi, ({String sha256, String base64})> _standIn(String cases) => {
+  Abi.current(): (
+    sha256: '',
+    base64: base64.encode(
+      utf8.encode('#!/bin/sh\ncase "\$1" in\n$cases\nesac\n'),
+    ),
+  ),
+};
+
+/// What a command parent's probe says when it has everything it needs here.
+String _probeAnswer() =>
+    Platform.isLinux ? 'subreaper 0 deathsignal 1' : 'subreaper 0';
+
 bool _alive(int pid) => Process.runSync('kill', ['-0', '$pid']).exitCode == 0;
 
 Future<void> _untilDead(int pid) async {
@@ -604,6 +619,44 @@ void main() {
         Abi.current(),
       );
       expect(c, isA<NoCommandParent>());
+    });
+
+    test('a probe that prints bytes that are not UTF-8 is refused, '
+        'not thrown', () async {
+      for (final (said, code) in [
+        (r"printf '\377\n'", 0),
+        (r"printf '\377\n' >&2", 1),
+      ]) {
+        final c = await installCommandParentIn(
+          tree,
+          Abi.current(),
+          builds: _standIn('--probe) $said; exit $code ;;'),
+        );
+        expect(c, isA<NoCommandParent>(), reason: said);
+      }
+    });
+
+    test('a command parent that complains in bytes that are not UTF-8, '
+        'while finding and while starting, is a command not started', () async {
+      final standIn = await installCommandParentIn(
+        tree,
+        Abi.current(),
+        builds: _standIn(
+          '--probe) echo "${_probeAnswer()}"; exit 0 ;;\n'
+          r"--find) printf '\377\n' >&2; echo found /bin/echo; exit 0 ;;"
+          '\n'
+          r"*) printf '\377\n' >&2; exit 1 ;;",
+        ),
+      );
+      final start = await Executor(
+        root: tree,
+        consent: (_) async => true,
+        containment: () async => standIn,
+      ).start(['echo', 'x'], taps: ExecTaps.none).result;
+      expect(
+        (start as ExecNotStarted).why,
+        contains('the command parent did not start'),
+      );
     });
 
     test('a refused install leaves no folder behind', () async {

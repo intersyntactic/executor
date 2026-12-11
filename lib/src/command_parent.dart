@@ -69,14 +69,18 @@ Future<ProcessContainment> installCommandParent() async {
 /// file kept at a known path is one someone else may be able to replace
 /// between its check and its run, and a check of who owns a path cannot be
 /// made from Dart.
+///
+/// [builds] is the command parent built for each platform; a test passes a
+/// stand-in.
 Future<ProcessContainment> installCommandParentIn(
   Directory root,
-  Abi abi,
-) async {
+  Abi abi, {
+  Map<Abi, ({String sha256, String base64})> builds = commandParentBuilds,
+}) async {
   if (Platform.isWindows) {
     return const NoCommandParent('Windows has no process groups to run in');
   }
-  final build = commandParentBuilds[abi];
+  final build = builds[abi];
   if (build == null) {
     return NoCommandParent('no command parent is built for $abi');
   }
