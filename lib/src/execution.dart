@@ -1483,13 +1483,15 @@ Future<_Find> _find(
   // too old to know --find.
   // Shown, not parsed, so malformed bytes are replaced: strict, a non-UTF-8
   // complaint would be an error nothing waits for unless the answer is lost.
-  final complaint = finder.stderr
-      .transform(const Utf8Decoder(allowMalformed: true))
-      .join();
+  // Both ignored at once: a path that returns without reading one must not
+  // leave its error unhandled. A path that awaits one still gets the error.
+  final complaint =
+      finder.stderr.transform(const Utf8Decoder(allowMalformed: true)).join()
+        ..ignore();
   final out = finder.stdout.fold(
     BytesBuilder(copy: false),
     (b, chunk) => b..add(chunk),
-  );
+  )..ignore();
   final int code;
   try {
     code = await finder.exitCode.timeout(Executor.killWait);
