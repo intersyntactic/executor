@@ -569,13 +569,38 @@ static int find_on_path(const char *name, char *full, size_t size) {
   }
 }
 
+// The absolute path full, in place, with each `.` segment and repeated `/`
+// taken out: the same file, named as a person reads it. `..` is kept, since
+// the kernel resolves it through the real folder, which may be a link. A
+// trailing `/` is kept too: it makes a file's name fail, as it should.
+static void fold_dots(char *full) {
+  char *w = full + 1;
+  const char *r = full + 1;
+  int trailing = 1;
+  for (;;) {
+    const char *end = strchr(r, '/');
+    size_t len = end ? (size_t)(end - r) : strlen(r);
+    int skip = len == 0 || (len == 1 && r[0] == '.');
+    if (!skip) { memmove(w, r, len); w += len; *w++ = '/'; }
+    if (!end) { trailing = skip; break; }
+    r = end + 1;
+  }
+  if (!trailing && w > full + 1) w--;
+  *w = '\0';
+}
+
 // The absolute file name names, written into full: itself when it has a `/`
 // (read from this process's folder when relative), when it is a regular
 // file this process may execute; else find_on_path's answer. Returns 0, or
 // stat's errno when it cannot be looked at (ENOENT when nothing is there),
-// EACCES when something is but may not be run.
+// EACCES when something is but may not be run. The name written is folded
+// by fold_dots.
 static int find_file(const char *name, char *full, size_t size) {
-  if (!strchr(name, '/')) return find_on_path(name, full, size);
+  if (!strchr(name, '/')) {
+    int why = find_on_path(name, full, size);
+    if (!why) fold_dots(full);
+    return why;
+  }
   if (name[0] == '/') {
     if (strlen(name) + 1 > size) return ENAMETOOLONG;
     strcpy(full, name);
@@ -584,6 +609,7 @@ static int find_file(const char *name, char *full, size_t size) {
     if (!getcwd(here, sizeof here)) return errno;
     if ((size_t)snprintf(full, size, "%s/%s", here, name) >= size) return ENAMETOOLONG;
   }
+  fold_dots(full);
   // The same test as a PATH entry's: a regular file this process may
   // execute. Anything else that is there (a folder, a device) may not be
   // run, as execve would say.

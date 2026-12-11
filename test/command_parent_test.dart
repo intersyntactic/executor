@@ -143,8 +143,39 @@ void main() {
       '--find',
       './here-only',
     ], workingDirectory: folder);
-    expect(found.stdout, 'found $folder/./here-only\n');
+    expect(found.stdout, 'found $folder/here-only\n');
   });
+
+  test(
+    "the command parent's find names a file without `.` segments or "
+    'repeated slashes, but keeps `..`, which only the folder can resolve',
+    () async {
+      final sub = Directory('${tree.path}/sub')..createSync();
+      final tool = File('${sub.path}/tool')
+        ..writeAsStringSync('#!/bin/sh\necho found\n');
+      expect(Process.runSync('chmod', ['+x', tool.path]).exitCode, 0);
+      final parent = await installCommandParent() as CommandParent;
+      final folder = tree.resolveSymbolicLinksSync();
+      String find(String name, {Map<String, String>? environment}) =>
+          Process.runSync(
+                parent.path,
+                ['--find', name],
+                workingDirectory: folder,
+                environment: environment,
+              ).stdout
+              as String; // cast-ok: runSync's stdout is a String with the default encoding
+      for (final name in ['./sub/tool', 'sub//./tool', '$folder/./sub//tool']) {
+        expect(find(name), 'found $folder/sub/tool\n', reason: name);
+      }
+      expect(find('sub/../sub/tool'), 'found $folder/sub/../sub/tool\n');
+      // ENOTDIR is 20 on Linux and macOS: a trailing `/` still fails a file.
+      expect(find('sub/tool/.'), 'error 20\n');
+      expect(
+        find('tool', environment: {'PATH': '$folder/./sub/'}),
+        'found $folder/sub/tool\n',
+      );
+    },
+  );
 
   test('the command parent refuses a file that is not absolute, which execve '
       'would read from the folder', () async {
