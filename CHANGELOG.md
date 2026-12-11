@@ -1,3 +1,13 @@
+## 0.6.3
+
+- A program named with `.` segments or repeated slashes (`./x`, `a//x`, or
+  a PATH entry ending in `/`) is shown at the gate and run as the plain
+  path (`/folder/x`), not `/folder/./x`. `..` is kept as written, since
+  only the folder it passes through can say where it leads.
+- An error reading the finder's output on a path that no longer waits for
+  it (after the 5-second bound, or once an answer is in) is dropped, not
+  reported as an unhandled error.
+
 ## 0.6.2
 
 - On a volume that folds case (Linux ext4 or f2fs with casefold), a folder
