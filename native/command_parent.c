@@ -17,9 +17,10 @@
 //                                 (read from this process's folder), else
 //                                 the first file in PATH's absolute entries
 //                                 this process may execute. Else print
-//                                 `error <errno>` (ENOENT, or EACCES when a
-//                                 file of that name is there but may not be
-//                                 run) and exit 1
+//                                 `error <errno> <text>` (ENOENT, or EACCES
+//                                 when a file of that name is there but may
+//                                 not be run; <text> is strerror's) and
+//                                 exit 1
 //   command_parent --probe        exit 0, printing `subreaper <0|1>`, and on
 //                                 Linux ` deathsignal <0|1>` after it
 //
@@ -33,9 +34,9 @@
 // any exited or signalled line.
 //   command parent -> host:
 //     started <pid> subreaper <0|1>
-//     running | execfailed <errno> | outside | moved | no-folder | unplaced
+//     running | execfailed <errno> <text> | outside | moved | no-folder | unplaced
 //       | no-interpreter | no-death-signal
-//                 (the exec, either way. outside: the folder is not in <root>;
+//                 (the exec, either way. <text>: strerror's for <errno>. outside: the folder is not in <root>;
 //                 moved: it is in <root>, but not at <folder>;
 //                 no-folder: it is gone; unplaced: a folder on <folder>, or
 //                 above the one held, could not be passed; no-interpreter: the program is there, the interpreter
@@ -205,9 +206,7 @@ static int may_signal(uid_t r, uid_t sv) {
 // full buffer alone (a host busy for a moment) must not set it.
 static int host_gone = 0;
 static int s = -1;  // the socket; -1 once the command parent stops listening
-static void say(const char *fmt, long a, long b) {
-  char line[96];
-  int n = snprintf(line, sizeof line, fmt, a, b);
+static void send_line(const char *line, int n) {
   if (n <= 0 || s < 0 || host_gone) return;
   size_t sent = 0;
   while (sent < (size_t)n) {
@@ -221,6 +220,22 @@ static void say(const char *fmt, long a, long b) {
     host_gone = 1;
     return;
   }
+}
+
+static void say(const char *fmt, long a, long b) {
+  char line[96];
+  int n = snprintf(line, sizeof line, fmt, a, b);
+  if (n < (int)sizeof line) send_line(line, n);
+}
+
+// `<tag> <e> <strerror's text for e>`, cut short to fit, with its newline.
+static int errno_line(char *line, size_t size, const char *tag, int e) {
+  int n = snprintf(line, size, "%s %d %s", tag, e, strerror(e));
+  if (n < 0) return n;
+  if ((size_t)n > size - 2) n = (int)size - 2;
+  line[n++] = '\n';
+  line[n] = 0;
+  return n;
 }
 
 // Whether the command itself is still running: 1 yes, 0 exited, -1 cannot tell.
@@ -668,7 +683,11 @@ int main(int argc, char **argv) {
   if (argc == 3 && !strcmp(argv[1], "--find")) {
     char full[PATH_MAX];
     int why = find_file(argv[2], full, sizeof full);
-    if (why) { printf("error %d\n", why); return 1; }
+    if (why) {
+      char line[160];
+      if (errno_line(line, sizeof line, "error", why) > 0) fputs(line, stdout);
+      return 1;
+    }
     printf("found %s\n", full);
     return 0;
   }
@@ -770,7 +789,10 @@ int main(int argc, char **argv) {
       else if (got == (ssize_t)sizeof e && e == kNoInterpreter) say("no-interpreter\n", 0, 0);
       else if (got == (ssize_t)sizeof e && e == kUnplaced) say("unplaced\n", 0, 0);
       else if (got == (ssize_t)sizeof e && e == kNoDeathSignal) say("no-death-signal\n", 0, 0);
-      else if (got == (ssize_t)sizeof e) say("execfailed %ld\n", e, 0);
+      else if (got == (ssize_t)sizeof e) {
+        char line[160];
+        send_line(line, errno_line(line, sizeof line, "execfailed", e));
+      }
       else if (got == 0) say("running\n", 0, 0);  // EOF: the exec closed it
       if (got >= 0 || errno != EAGAIN) { close(ep[0]); ep_open = 0; }
     }

@@ -135,8 +135,8 @@ void main() {
         workingDirectory: folder,
         environment: {'PATH': path},
       );
-      // ENOENT is 2 on Linux and macOS.
-      expect(r.stdout, 'error 2\n', reason: 'PATH $path');
+      // ENOENT is 2 on Linux and macOS; the text after it is the C library's.
+      expect(r.stdout, startsWith('error 2 '), reason: 'PATH $path');
       expect(r.exitCode, 1);
     }
     final found = Process.runSync(parent.path, [
@@ -169,7 +169,7 @@ void main() {
       }
       expect(find('sub/../sub/tool'), 'found $folder/sub/../sub/tool\n');
       // ENOTDIR is 20 on Linux and macOS: a trailing `/` still fails a file.
-      expect(find('sub/tool/.'), 'error 20\n');
+      expect(find('sub/tool/.'), startsWith('error 20 '));
       expect(
         find('tool', environment: {'PATH': '$folder/./sub/'}),
         'found $folder/sub/tool\n',
@@ -335,6 +335,19 @@ void main() {
       expect((start as ExecNotStarted).why, contains('permission denied'));
       expect(asked, isFalse, reason: name);
     }
+  });
+
+  test('an error whose number differs between systems is told in the '
+      "system's own words", () async {
+    // ELOOP: 62 on macOS, 40 on Linux.
+    Link('${tree.path}/loop').createSync('loop');
+    final start = await Executor(
+      root: tree,
+      consent: (_) async => true,
+    ).start(['./loop'], taps: ExecTaps.none).result;
+    final why = (start as ExecNotStarted).why;
+    expect(why, contains('symbolic link'));
+    expect(why, isNot(contains('errno')));
   });
 
   test('a program that may not be run is refused before the gate', () async {
@@ -746,9 +759,15 @@ void main() {
       );
       expect(CommandParentSays.parse('running'), isA<CommandParentExecRan>());
       expect(
-        CommandParentSays.parse('execfailed 2'),
-        isA<CommandParentExecFailed>(),
+        CommandParentSays.parse('execfailed 2 No such file or directory'),
+        isA<CommandParentExecFailed>().having(
+          (f) => (f.error.number, f.error.text),
+          'error',
+          (2, 'No such file or directory'),
+        ),
       );
+      expect(CommandParentSays.parse('execfailed 2'), isNull);
+      expect(CommandParentSays.parse('execfailed x Text'), isNull);
       expect(
         CommandParentSays.parse('outside'),
         isA<CommandParentOutsideRoot>(),
