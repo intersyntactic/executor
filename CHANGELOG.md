@@ -1,3 +1,12 @@
+## 0.6.4
+
+- Finding a program has its own wait, `Executor.findWait` (30 seconds), in
+  place of the 5-second kill wait: the first look into an automounted or
+  network folder on PATH can take longer.
+- An error the system reports when a program is found or started is told in
+  the system's own words when it has no plain one here: a symlink loop reads
+  "too many levels of symbolic links", not "could not be run (errno 62)".
+
 ## 0.6.3
 
 - A program named with `.` segments or repeated slashes (`./x`, `a//x`, or
