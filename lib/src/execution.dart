@@ -611,6 +611,11 @@ class Executor {
   /// How long a run waits, once the command has ended, for its pipes to close.
   static const drainWait = Duration(seconds: 2);
 
+  /// How long a run waits for the command parent to find the program: the
+  /// first look into an automounted or network folder on PATH can take
+  /// seconds, and a hung mount must still not hold a run forever.
+  static const findWait = Duration(seconds: 30);
+
   /// How long a run waits for its command parent to answer (started, a kill's
   /// result, what is left), and for a command it killed to exit: one blocked
   /// in the kernel does not die even of SIGKILL until the call returns. The
@@ -1179,13 +1184,13 @@ class Executor {
       );
     }
     switch (exec) {
-      case CommandParentExecFailed(:final errno):
+      case CommandParentExecFailed(:final error):
         link.release();
         _letGoOf(proc);
         return _NotLaunched(
-          errno == _enoent
+          error.number == _enoent
               ? _ProgramGone(program)
-              : _CouldNotStart('${_errnoText(errno)}: ${program.path}'),
+              : _CouldNotStart('${_described(error)}: ${program.path}'),
         );
       case CommandParentOutsideRoot():
         link.release();
@@ -1304,14 +1309,14 @@ final class _NotLaunched extends _Launch {
 /// ENOENT: the same number on Linux and macOS.
 const _enoent = 2;
 
-/// What an errno from a failed exec means. These numbers are the same on
-/// Linux and macOS.
-String _errnoText(int errno) => switch (errno) {
+/// What [error] means: in plain words for the errors a run meets most, whose
+/// numbers are the same on Linux and macOS, else in the system's own.
+String _described(SystemError error) => switch (error.number) {
   1 => 'not permitted',
   8 => 'not a program this system can run',
   13 => 'permission denied',
   20 => 'a part of the path is not a folder',
-  _ => 'could not be run (errno $errno)',
+  _ => error.text[0].toLowerCase() + error.text.substring(1),
 };
 
 /// What a timer an [Executor] run starts is for.
@@ -1460,7 +1465,7 @@ final class _Capture {
 /// as the user it runs as, so a file it may not execute is passed over as
 /// its exec would pass it over. Before the gate, so nobody is asked to
 /// approve a program with no file, and the gate is shown the file. Bounded
-/// by [Executor.killWait]: a search can stall on a slow mount.
+/// by [Executor.findWait]: a search can stall on a slow mount.
 Future<_Find> _find(
   String commandParent,
   ResolvedFolderPath folder,
@@ -1494,7 +1499,7 @@ Future<_Find> _find(
   )..ignore();
   final int code;
   try {
-    code = await finder.exitCode.timeout(Executor.killWait);
+    code = await finder.exitCode.timeout(Executor.findWait);
   } on TimeoutException {
     finder.kill(ProcessSignal.sigkill);
     return _NotFound(_CouldNotStart('looking for $name took too long'));
@@ -1524,13 +1529,14 @@ Future<_Find> _find(
     return _Found(ProgramFile._(line.substring('found '.length)));
   }
   // wire-ok: the command parent's answer to --find
-  final errno = line.startsWith('error ')
-      ? int.tryParse(line.substring('error '.length))
-      : null;
-  return switch (errno) {
+  final error = switch (line.split(' ')) {
+    ['error', ...final rest] => SystemError.parse(rest),
+    _ => null,
+  };
+  return switch (error) {
     null => noAnswer(),
-    _enoent => _NotFound(_NoSuchProgram(name)),
-    final e => _NotFound(_CouldNotStart('${_errnoText(e)}: $name')),
+    SystemError(number: _enoent) => _NotFound(_NoSuchProgram(name)),
+    final e => _NotFound(_CouldNotStart('${_described(e)}: $name')),
   };
 }
 

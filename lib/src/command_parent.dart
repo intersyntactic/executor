@@ -193,7 +193,10 @@ sealed class CommandParentSays {
       _ => null,
     },
     ['running'] => const CommandParentExecRan(),
-    ['execfailed', final e] => _withInt(e, CommandParentExecFailed.new),
+    ['execfailed', ...final rest] => switch (SystemError.parse(rest)) {
+      final e? => CommandParentExecFailed(e),
+      null => null,
+    },
     ['outside'] => const CommandParentOutsideRoot(),
     ['moved'] => const CommandParentMoved(),
     ['no-folder'] => const CommandParentNoFolder(),
@@ -257,11 +260,33 @@ final class CommandParentExecRan extends CommandParentExec {
   const CommandParentExecRan();
 }
 
-/// The exec failed with [errno].
+/// The exec failed with [error].
 final class CommandParentExecFailed extends CommandParentExec {
-  const CommandParentExecFailed(this.errno);
+  const CommandParentExecFailed(this.error);
 
-  final int errno;
+  final SystemError error;
+}
+
+/// An errno and the text the command parent's C library gives it: errno
+/// numbers above 34 differ between Linux and macOS, so only the side that
+/// made the number can say what it means.
+final class SystemError {
+  const SystemError._(this.number, this.text);
+
+  final int number;
+  final String text;
+
+  /// The words after a tag (`<errno> <text>`), or null for anything else.
+  static SystemError? parse(List<String> words) => switch (words) {
+    [final n, ...final rest] => switch ((int.tryParse(n), rest.join(' '))) {
+      (final e?, final text) when e > 0 && text.isNotEmpty => SystemError._(
+        e,
+        text,
+      ),
+      _ => null,
+    },
+    _ => null,
+  };
 }
 
 /// Not run: the folder the command was in, as the folder itself and not
