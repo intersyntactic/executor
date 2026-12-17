@@ -29,6 +29,7 @@ import 'package:is_executor/src/command_parent.dart'
         installCommandParentIn;
 import 'package:test/test.dart';
 
+import 'support/process_groups.dart';
 import 'support/run_reporting_lines.dart';
 
 /// A shell script standing in for this platform's command parent, answering
@@ -46,11 +47,9 @@ Map<Abi, ({String sha256, String base64})> _standIn(String cases) => {
 String _probeAnswer() =>
     Platform.isLinux ? 'subreaper 0 deathsignal 1' : 'subreaper 0';
 
-bool _alive(int pid) => Process.runSync('kill', ['-0', '$pid']).exitCode == 0;
-
 Future<void> _untilDead(int pid) async {
   final deadline = DateTime.now().add(const Duration(seconds: 10));
-  while (_alive(pid) && DateTime.now().isBefore(deadline)) {
+  while (alive(pid) && DateTime.now().isBefore(deadline)) {
     await Future<void>.delayed(const Duration(milliseconds: 50));
   }
 }
@@ -611,11 +610,11 @@ void main() {
 
     test('killed outright (SIGKILL)', () async {
       final (host, pid, _) = await hostOf(['sleep', '30']);
-      expect(_alive(pid), isTrue);
+      expect(alive(pid), isTrue);
       host.kill(ProcessSignal.sigkill);
       await host.exitCode;
       await _untilDead(pid);
-      expect(_alive(pid), isFalse);
+      expect(alive(pid), isFalse);
     });
 
     test("Ctrl-C to the host's whole group", () async {
@@ -627,7 +626,7 @@ void main() {
       Process.killPid(-host.pid, ProcessSignal.sigint);
       await host.exitCode;
       await _untilDead(pid);
-      expect(_alive(pid), isFalse);
+      expect(alive(pid), isFalse);
     });
 
     test('and on Linux, a daemon it started that left its group', () async {
@@ -642,11 +641,11 @@ void main() {
             r'exec "sleep", "30"',
       ]);
       final daemon = int.parse(await line('daemon '));
-      expect(_alive(daemon), isTrue);
+      expect(alive(daemon), isTrue);
       host.kill(ProcessSignal.sigkill);
       await host.exitCode;
       await _untilDead(daemon);
-      expect(_alive(daemon), isFalse);
+      expect(alive(daemon), isFalse);
     }, testOn: 'linux');
   });
 

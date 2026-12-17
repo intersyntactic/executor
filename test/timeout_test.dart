@@ -65,6 +65,30 @@ void main() {
     return (r, leader!);
   }
 
+  // Every "nothing is left" check in the suite passes if liveIn sees
+  // nothing at all, so this one checks it sees a group that is alive.
+  test('the census the tests use sees a live group, then not', () async {
+    final ready = Completer<void>();
+    int? leader;
+    addTearDown(() {
+      if (leader != null) Process.killPid(-leader!, ProcessSignal.sigkill);
+    });
+    final run = runReportingLines(
+      exec(),
+      ['/bin/sh', '-c', 'echo ready; sleep 30'],
+      taps: ExecTaps(onProcess: (pid, _, _) => leader ??= pid),
+      onLine: (_) {
+        if (!ready.isCompleted) ready.complete();
+      },
+    );
+    await ready.future;
+    expect(liveIn({leader!}), isNotEmpty);
+    expect(alive(leader!), isTrue);
+    (await timers.next(ExecTimer.timeout)).fire();
+    await soon(run, 'the kill did not end the run');
+    expect(liveIn({leader!}), isEmpty);
+  });
+
   test('a timeout KILLS the process, not just the wait', () async {
     final (r, group) = await timeOut('echo ready; sleep 30');
     expect(r.timedOut, isTrue);
@@ -135,7 +159,14 @@ void main() {
   test('the command leads a process group of its own', () async {
     int? started;
     final r = await exec().run(
-      ['/bin/sh', '-c', r'ps -o pgid= -p $$'],
+      // The fifth field of /proc's stat is the group; the name, (sh), has
+      // no spaces. macOS has no /proc but always has ps.
+      [
+        '/bin/sh',
+        '-c',
+        r'if [ -r /proc/$$/stat ]; then read -r _ _ _ _ g _ < /proc/$$/stat; '
+            r'echo "$g"; else ps -o pgid= -p $$; fi',
+      ],
       taps: ExecTaps(
         onProcess: (pid, _, ended) {
           if (!ended) started = pid;

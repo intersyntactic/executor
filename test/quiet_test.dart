@@ -172,8 +172,7 @@ void main() {
       consent: (_) async => true,
       startTimer: timers.call,
       beforeSilentKill: (pid) async {
-        final alive = (await Process.run('kill', ['-0', '$pid'])).exitCode == 0;
-        seen.add((pid, alive));
+        seen.add((pid, alive(pid)));
       },
     );
     final r = await ex.run(
