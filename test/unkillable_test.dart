@@ -31,11 +31,12 @@ void main() {
   /// Runs the helper under a shell, so the group holds one process the kill
   /// ends (the shell) and one it cannot (the helper); kills it once the
   /// helper has become root.
-  Future<ExecResult> killWithUnkillableInGroup() async {
-    final running = Executor(
-      root: tree,
-      consent: (_) async => true,
-    ).start(['/bin/sh', '-c', '"\$0" 3; :', helper!], taps: ExecTaps.none);
+  Future<ExecResult<String>> killWithUnkillableInGroup() async {
+    final running = Executor(root: tree, consent: (_) async => true).start(
+      ['/bin/sh', '-c', '"\$0" 3; :', helper!],
+      stdoutAs: StdoutAs.text,
+      taps: ExecTaps.none,
+    );
     final said = await running.stdout
         .transform(const LineSplitter())
         .first

@@ -66,11 +66,13 @@ void main() {
 
   test('an exit code is an Exited termination', () async {
     final r = startedResult(
-      await executor().start([
-        '/bin/sh',
-        '-c',
-        'exit 3',
-      ], taps: ExecTaps.none).result,
+      await executor()
+          .start(
+            ['/bin/sh', '-c', 'exit 3'],
+            stdoutAs: StdoutAs.text,
+            taps: ExecTaps.none,
+          )
+          .result,
     );
     expect(r.exitCode, 3);
     expect(r.termination, isA<Exited>().having((e) => e.code, 'code', 3));
@@ -78,11 +80,13 @@ void main() {
 
   test('death by SIGHUP is a signal, not "no exit code"', () async {
     final r = startedResult(
-      await executor().start([
-        '/bin/sh',
-        '-c',
-        r'kill -HUP $$',
-      ], taps: ExecTaps.none).result,
+      await executor()
+          .start(
+            ['/bin/sh', '-c', r'kill -HUP $$'],
+            stdoutAs: StdoutAs.text,
+            taps: ExecTaps.none,
+          )
+          .result,
     );
     // Dart's own report would be -1, the same as "no exit code".
     expect(r.exitCode, -1);
@@ -330,7 +334,7 @@ void main() {
       final start = await Executor(
         root: tree,
         consent: (_) async => asked = true,
-      ).start([name], taps: ExecTaps.none).result;
+      ).start([name], stdoutAs: StdoutAs.text, taps: ExecTaps.none).result;
       expect((start as ExecNotStarted).why, contains('permission denied'));
       expect(asked, isFalse, reason: name);
     }
@@ -343,7 +347,7 @@ void main() {
     final start = await Executor(
       root: tree,
       consent: (_) async => true,
-    ).start(['./loop'], taps: ExecTaps.none).result;
+    ).start(['./loop'], stdoutAs: StdoutAs.text, taps: ExecTaps.none).result;
     final why = (start as ExecNotStarted).why;
     expect(why, contains('symbolic link'));
     expect(why, isNot(contains('errno')));
@@ -357,7 +361,7 @@ void main() {
       root: tree,
       consent: (_) async => asked = true,
       childPath: () => SearchPath.of([only.path])!,
-    ).start(['tool'], taps: ExecTaps.none).result;
+    ).start(['tool'], stdoutAs: StdoutAs.text, taps: ExecTaps.none).result;
     expect((start as ExecNotStarted).why, contains('permission denied'));
     expect(asked, isFalse);
   });
@@ -367,9 +371,9 @@ void main() {
     final script = File('${tree.path}/noshebang')
       ..writeAsStringSync('echo ran > ${tree.path}/marker\n');
     expect(Process.runSync('chmod', ['+x', script.path]).exitCode, 0);
-    final start = await executor().start([
-      './noshebang',
-    ], taps: ExecTaps.none).result;
+    final start = await executor()
+        .start(['./noshebang'], stdoutAs: StdoutAs.text, taps: ExecTaps.none)
+        .result;
     expect(start, isA<ExecNotStarted>());
     expect(
       (start as ExecNotStarted).why,
@@ -384,9 +388,9 @@ void main() {
       final script = File('${tree.path}/orphan')
         ..writeAsStringSync('#!/no/such/interpreter\necho ran\n');
       expect(Process.runSync('chmod', ['+x', script.path]).exitCode, 0);
-      final start = await executor().start([
-        './orphan',
-      ], taps: ExecTaps.none).result;
+      final start = await executor()
+          .start(['./orphan'], stdoutAs: StdoutAs.text, taps: ExecTaps.none)
+          .result;
       expect(start, isA<ExecNotStarted>());
       final why = (start as ExecNotStarted).why;
       expect(why, contains('is there, but the interpreter'));
@@ -401,9 +405,9 @@ void main() {
     final script = File('${tree.path}/crlf')
       ..writeAsStringSync('#!/bin/sh\r\necho ran\r\n');
     expect(Process.runSync('chmod', ['+x', script.path]).exitCode, 0);
-    final start = await executor().start([
-      './crlf',
-    ], taps: ExecTaps.none).result;
+    final start = await executor()
+        .start(['./crlf'], stdoutAs: StdoutAs.text, taps: ExecTaps.none)
+        .result;
     expect(
       (start as ExecNotStarted).why,
       contains('is there, but the interpreter'),
@@ -436,9 +440,9 @@ void main() {
     bytes[interpEnd] = 0x58; // the path's last character becomes X
     final binary = File('${tree.path}/no-loader')..writeAsBytesSync(bytes);
     expect(Process.runSync('chmod', ['+x', binary.path]).exitCode, 0);
-    final start = await executor().start([
-      './no-loader',
-    ], taps: ExecTaps.none).result;
+    final start = await executor()
+        .start(['./no-loader'], stdoutAs: StdoutAs.text, taps: ExecTaps.none)
+        .result;
     expect(start, isA<ExecNotStarted>());
     final why = (start as ExecNotStarted).why;
     expect(why, contains('is there, but the interpreter'));
@@ -546,16 +550,16 @@ void main() {
       root: tree,
       consent: (_) async => true,
       childPath: () => SearchPath.of([only.path, '/usr/bin', '/bin'])!,
-    ).start(['tool'], taps: ExecTaps.none).result;
+    ).start(['tool'], stdoutAs: StdoutAs.text, taps: ExecTaps.none).result;
     expect((start as ExecNotStarted).why, contains('permission denied'));
   });
 
   test('a kill says what it left: nothing, as far as could be seen', () async {
-    final running = executor().start([
-      '/bin/sh',
-      '-c',
-      'sleep 30 & sleep 30 & echo up; wait',
-    ], taps: ExecTaps.none);
+    final running = executor().start(
+      ['/bin/sh', '-c', 'sleep 30 & sleep 30 & echo up; wait'],
+      stdoutAs: StdoutAs.text,
+      taps: ExecTaps.none,
+    );
     await running.stdout.transform(const LineSplitter()).first;
     unawaited(running.stderr.drain<void>());
     unawaited(running.kill());
@@ -691,11 +695,18 @@ void main() {
           r"*) printf '\377\n' >&2; exit 1 ;;",
         ),
       );
-      final start = await Executor(
-        root: tree,
-        consent: (_) async => true,
-        containment: () async => standIn,
-      ).start(['echo', 'x'], taps: ExecTaps.none).result;
+      final start =
+          await Executor(
+                root: tree,
+                consent: (_) async => true,
+                containment: () async => standIn,
+              )
+              .start(
+                ['echo', 'x'],
+                stdoutAs: StdoutAs.text,
+                taps: ExecTaps.none,
+              )
+              .result;
       expect(
         (start as ExecNotStarted).why,
         contains('the command parent did not start'),

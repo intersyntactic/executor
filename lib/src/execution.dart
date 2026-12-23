@@ -25,7 +25,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:is_path_confinement/is_path_confinement.dart';
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
@@ -117,10 +117,11 @@ class ExecRequest {
   String toString() => display;
 }
 
-/// What a command did.
-class ExecResult {
+/// What a command did. [O] is what its stdout was read as: [StdoutAs.text]
+/// gives a [String], [StdoutAs.bytes] a [Uint8List].
+class ExecResult<O extends Object> {
   final int exitCode;
-  final String stdout;
+  final O stdout;
   final String stderr;
 
   /// The command was not started because it was refused, and [stderr] says
@@ -172,7 +173,11 @@ class ExecResult {
 
   /// Killed because whoever started it called [Running.kill].
   bool get killedOnRequest => whyKilled is KilledOnRequest;
+}
 
+/// A result whose stdout was read as text, as the model is told it. One read
+/// as bytes has no such rendering.
+extension ExecResultForModel on ExecResult<String> {
   /// What the model is told.
   ///
   /// stderr is INCLUDED even on success, and the exit code is always stated.
@@ -181,6 +186,16 @@ class ExecResult {
   /// stdout makes them identical. This project has a name for that shape —
   /// exit 0 is not a measurement.
   String get forModel {
+    // Bound as locals: in an extension a bare `stdout` or `exitCode` would
+    // be dart:io's.
+    final ExecResult(
+      :exitCode,
+      :stdout,
+      :stderr,
+      :refused,
+      :whyKilled,
+      :termination,
+    ) = this;
     if (refused) return 'refused: $stderr';
     final b = StringBuffer(switch (whyKilled) {
       KilledForSilence(:final quiet) =>
@@ -235,8 +250,8 @@ final class KilledOnRequest extends WhyKilled {
 
 /// It printed more than [limit] bytes on [channel] (`start`'s
 /// `maxOutputBytes`). What it printed is kept up to [limit] bytes on each
-/// channel, cut where a character ends, and nothing after the first channel
-/// went over. When it had already exited and what it left running went
+/// channel, and nothing after the first channel went over. Text is cut where
+/// a character ends; stdout read as bytes is cut at exactly [limit]. When it had already exited and what it left running went
 /// over, that was killed, and its exit code stands.
 final class KilledForOutput extends WhyKilled {
   const KilledForOutput(this.channel, this.limit);
@@ -248,19 +263,92 @@ final class KilledForOutput extends WhyKilled {
 /// One of the two channels a command prints on.
 enum OutputChannel { stdout, stderr }
 
+/// What a command started by [Executor.start] gets on its stdin.
+sealed class CommandInput {
+  const CommandInput();
+}
+
+/// Nothing: stdin is closed at once.
+final class NoInput extends CommandInput {
+  const NoInput();
+}
+
+/// [text], sent as UTF-8.
+final class TextInput extends CommandInput {
+  const TextInput(this.text);
+
+  final String text;
+}
+
+/// [bytes], sent as they are. They are copied when the run is asked for, so
+/// what is sent is what was given then.
+final class ByteInput extends CommandInput {
+  const ByteInput(this.bytes);
+
+  final Uint8List bytes;
+}
+
+/// What a command's stdout is read as, and so its type [O] in [Running] and
+/// [ExecResult]: [text] or [bytes]. stderr is always read as text.
+sealed class StdoutAs<O extends Object> {
+  const StdoutAs();
+
+  /// Decoded as UTF-8, leniently: output that is not UTF-8 (`cat` or `git`
+  /// on a binary) is still output, not an error.
+  static const StdoutAs<String> text = _StdoutAsText();
+
+  /// Exactly the bytes printed, not decoded.
+  static const StdoutAs<Uint8List> bytes = _StdoutAsBytes();
+
+  bool get _isText;
+
+  O _of(Uint8List kept);
+
+  Stream<O> _read(Stream<List<int>> chunks);
+}
+
+final class _StdoutAsText extends StdoutAs<String> {
+  const _StdoutAsText();
+
+  @override
+  bool get _isText => true;
+
+  @override
+  String _of(Uint8List kept) => utf8.decode(kept, allowMalformed: true);
+
+  @override
+  Stream<String> _read(Stream<List<int>> chunks) =>
+      chunks.transform(const Utf8Decoder(allowMalformed: true));
+}
+
+final class _StdoutAsBytes extends StdoutAs<Uint8List> {
+  const _StdoutAsBytes();
+
+  @override
+  bool get _isText => false;
+
+  @override
+  Uint8List _of(Uint8List kept) => kept;
+
+  @override
+  Stream<Uint8List> _read(Stream<List<int>> chunks) => chunks.map(
+    (chunk) => chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+  );
+}
+
 /// What became of a command [Executor.start] was asked to run: it
 /// [ExecStarted], or it was [ExecNotStarted] and why. The two are apart, so a
 /// command that never started can never read as one that ran and failed.
-sealed class ExecStart {
+sealed class ExecStart<O extends Object> {
   const ExecStart();
 }
 
 /// The command started, and [result] is what it did. Its
 /// [ExecResult.refused] is false: a command refused was not started.
-final class ExecStarted extends ExecStart {
+final class ExecStarted<O extends Object> extends ExecStart<O> {
   const ExecStarted(this.result);
 
-  final ExecResult result;
+  final ExecResult<O> result;
 }
 
 /// The command was not started, because [why], which is said for whoever
@@ -269,7 +357,7 @@ final class ExecStarted extends ExecStart {
 /// Its cases are this library's own, for [Executor.run] to give each its own
 /// exit code and [ExecResult.refused]; a caller of [Executor.start] has only
 /// [why] to act on.
-sealed class ExecNotStarted extends ExecStart {
+sealed class ExecNotStarted extends ExecStart<Never> {
   const ExecNotStarted();
 
   String get why;
@@ -539,22 +627,24 @@ void _tellProcess(ProcessTap? tap, int pid, List<String> argv, bool ended) {
 /// listened to, it holds what arrives. That is no more than the [result]
 /// holds anyway, and is let go with this object, so a caller that wants only
 /// the result may leave them; [Executor.run] makes none.
-final class Running {
+final class Running<O extends Object> {
   Running._(this.stdout, this.stderr, this.result, this._killAsked);
 
   final Completer<void> _killAsked;
 
-  /// What the command prints on stdout, decoded as it arrives, so a
-  /// character cut across two chunks comes through whole. Put together it is
-  /// [ExecResult.stdout]. Done when the run stops capturing. For lines:
-  /// `stdout.transform(const LineSplitter())`.
-  final Stream<String> stdout;
+  /// What the command prints on stdout, as it arrives, read as `start`'s
+  /// `stdoutAs` says. As text it is decoded, so a character cut across two
+  /// chunks comes through whole (for lines:
+  /// `stdout.transform(const LineSplitter())`); as bytes it is the chunks as
+  /// the pipe gave them. Put together it is [ExecResult.stdout]. Done when
+  /// the run stops capturing.
+  final Stream<O> stdout;
 
-  /// As [stdout], for stderr.
+  /// What the command prints on stderr, decoded as [stdout] is as text.
   final Stream<String> stderr;
 
   /// Whether it started, and if so what it did.
-  final Future<ExecStart> result;
+  final Future<ExecStart<O>> result;
 
   /// Kills the command and everything in its process group, as a timeout
   /// does, and completes once [result] has.
@@ -665,7 +755,7 @@ class Executor {
   /// A command that was not started comes back as an [ExecResult] too, with
   /// exit -1 (127 for a program that is not there), for the tools that read
   /// it that way; [start] keeps it apart.
-  Future<ExecResult> run(
+  Future<ExecResult<String>> run(
     List<String> argv, {
     RelativePath workingSubdir = RelativePath.root,
     Duration? quiet,
@@ -676,7 +766,8 @@ class Executor {
       workingSubdir: workingSubdir,
       quiet: quiet,
       taps: taps,
-      input: null,
+      input: const NoInput(),
+      stdoutAs: StdoutAs.text,
       printed: null,
     ),
   );
@@ -689,7 +780,7 @@ class Executor {
   /// request. A tool that hands the model's arguments to a program is given
   /// a runner without this method, so text the model wrote never reaches a
   /// program's stdin.
-  Future<ExecResult> runWithInput(
+  Future<ExecResult<String>> runWithInput(
     List<String> argv, {
     required String input,
     RelativePath workingSubdir = RelativePath.root,
@@ -701,7 +792,8 @@ class Executor {
       workingSubdir: workingSubdir,
       quiet: quiet,
       taps: taps,
-      input: input,
+      input: TextInput(input),
+      stdoutAs: StdoutAs.text,
       printed: null,
     ),
   );
@@ -712,19 +804,25 @@ class Executor {
   /// program gave. A command not started prints nothing, and its streams
   /// close at once.
   ///
-  /// [input], when given, is sent to the command's stdin as UTF-8 and then
-  /// closed, as [runWithInput] sends it; when null, stdin is closed at once.
-  /// For the program driver, whose runs the airlock has decided, input
-  /// included. A tool is given a runner without this method.
+  /// [input] is sent to the command's stdin and then closed: text as UTF-8,
+  /// as [runWithInput] sends it, bytes as they are; with [NoInput], stdin is
+  /// closed at once. For the program driver, whose runs the airlock has
+  /// decided, input included. A tool is given a runner without this method.
+  ///
+  /// [stdoutAs] is what stdout is read as, and so the type of
+  /// [Running.stdout] and [ExecResult.stdout]: [StdoutAs.text], decoded as
+  /// UTF-8 as stderr always is, or [StdoutAs.bytes], not decoded at all.
   ///
   /// [maxOutputBytes], when given, is how much the command may print on
   /// stdout, and as much again on stderr. The first time it prints past that
   /// on either, it is killed with its group ([KilledForOutput]), and what it
-  /// printed is kept, and streamed, up to that many bytes on each, cut where
-  /// a character ends. It must not be negative.
-  Running start(
+  /// printed is kept, and streamed, up to that many bytes on each: text cut
+  /// where a character ends, bytes at exactly that many. It must not be
+  /// negative.
+  Running<O> start<O extends Object>(
     List<String> argv, {
-    String? input,
+    CommandInput input = const NoInput(),
+    required StdoutAs<O> stdoutAs,
     RelativePath workingSubdir = RelativePath.root,
     Duration? quiet,
     int? maxOutputBytes,
@@ -743,6 +841,7 @@ class Executor {
           quiet: quiet,
           taps: taps,
           input: input,
+          stdoutAs: stdoutAs,
           printed: (out: out, err: err),
           killAsked: killAsked,
           maxOutputBytes: maxOutputBytes,
@@ -750,10 +849,9 @@ class Executor {
           unawaited(out.close());
           unawaited(err.close());
         });
-    const decoder = Utf8Decoder(allowMalformed: true);
     return Running._(
-      out.stream.transform(decoder),
-      err.stream.transform(decoder),
+      stdoutAs._read(out.stream),
+      err.stream.transform(const Utf8Decoder(allowMalformed: true)),
       result,
       killAsked,
     );
@@ -763,7 +861,7 @@ class Executor {
   /// [ExecResult.refused] where the run was refused rather than impossible,
   /// and a program that is not there as exit 127, as a shell reports it (126
   /// when it is there but its interpreter is not, as /bin/sh reports it).
-  static ExecResult _asResult(ExecStart start) {
+  static ExecResult<String> _asResult(ExecStart<String> start) {
     final ExecNotStarted notRun;
     switch (start) {
       case ExecStarted(:final result):
@@ -792,12 +890,13 @@ class Executor {
     );
   }
 
-  Future<ExecStart> _start(
+  Future<ExecStart<O>> _start<O extends Object>(
     List<String> given, {
     required RelativePath workingSubdir,
     required Duration? quiet,
     required ExecTaps taps,
-    required String? input,
+    required CommandInput input,
+    required StdoutAs<O> stdoutAs,
     required ({
       StreamController<List<int>> out,
       StreamController<List<int>> err,
@@ -810,6 +909,11 @@ class Executor {
     // A copy, taken before the gate: what runs is what was approved, even if
     // the caller changes its list while a person is deciding.
     final argv = List<String>.unmodifiable(given);
+    // Bytes copied for the same reason: what is sent is what was given.
+    final stdin = switch (input) {
+      ByteInput(:final bytes) => ByteInput(Uint8List.fromList(bytes)),
+      NoInput() || TextInput() => input,
+    };
     if (argv.isEmpty || argv.first.trim().isEmpty) return const _NoCommand();
 
     // Named relative to the root; a `..` or a link can still lead out of the
@@ -897,11 +1001,19 @@ class Executor {
     final _Launched(:proc, :link, :pid) = launched;
     _observe(() => onStarted?.call(pid, request));
     final processTap = taps.onProcess;
-    unawaited(_feedStdin(proc, input));
+    unawaited(_feedStdin(proc, stdin));
     _tellProcess(processTap, pid, argv, false);
 
-    final out = _Capture(maxOutputBytes, printed?.out);
-    final err = _Capture(maxOutputBytes, printed?.err);
+    final out = _Capture(
+      maxOutputBytes,
+      printed?.out,
+      cutWhereACharacterEnds: stdoutAs._isText,
+    );
+    final err = _Capture(
+      maxOutputBytes,
+      printed?.err,
+      cutWhereACharacterEnds: true,
+    );
     // The first channel to go past [maxOutputBytes]. From then on nothing
     // more is captured, on either channel, and the run is killed.
     KilledForOutput? overflowed;
@@ -1069,8 +1181,8 @@ class Executor {
     return ExecStarted(
       ExecResult(
         exitCode: code ?? -1,
-        stdout: out.text,
-        stderr: err.text,
+        stdout: stdoutAs._of(out.bytes),
+        stderr: utf8.decode(err.bytes, allowMalformed: true),
         whyKilled: whyKilled,
         termination: termination ?? const TerminationUnknown(),
         cleanup: cleanup,
@@ -1254,9 +1366,16 @@ class Executor {
   /// reads, and awaiting the write first could deadlock both pipes. An early
   /// exit can close stdin before the input is consumed; its exit status and
   /// stderr, not an unhandled broken-pipe future, report that failure.
-  static Future<void> _feedStdin(Process process, String? text) async {
+  static Future<void> _feedStdin(Process process, CommandInput input) async {
     try {
-      if (text != null) process.stdin.add(utf8.encode(text));
+      switch (input) {
+        case NoInput():
+          break;
+        case TextInput(:final text):
+          process.stdin.add(utf8.encode(text));
+        case ByteInput(:final bytes):
+          process.stdin.add(bytes);
+      }
       await process.stdin.close();
     } on IOException {
       // The process may have exited without reading its input.
@@ -1383,10 +1502,16 @@ final class _Overflowed extends _Ending {
 /// What one of a command's output channels has printed, kept, and passed on
 /// as it arrives, up to [limit] bytes when there is one.
 final class _Capture {
-  _Capture(this.limit, this.passOn);
+  _Capture(this.limit, this.passOn, {required this.cutWhereACharacterEnds});
 
   final int? limit;
   final StreamController<List<int>>? passOn;
+
+  /// Text is cut at the limit where a character ends; bytes at the limit.
+  final bool cutWhereACharacterEnds;
+
+  // Holds the chunks themselves, as [passOn]'s buffer does: a stream nobody
+  // listens to keeps references to them, not a second copy.
   final _kept = BytesBuilder(copy: false);
 
   // With a limit, a chunk's last bytes that may be a character cut in two
@@ -1401,6 +1526,15 @@ final class _Capture {
     if (limit == null) {
       _keep(chunk);
       return null;
+    }
+    if (!cutWhereACharacterEnds) {
+      final room = limit - _kept.length;
+      if (chunk.length <= room) {
+        _keep(chunk);
+        return null;
+      }
+      _keep(chunk.sublist(0, room));
+      return limit;
     }
     final bytes = [..._held, ...chunk];
     final room = limit - _kept.length;
@@ -1426,9 +1560,8 @@ final class _Capture {
     _held = const [];
   }
 
-  /// Decoded leniently: output that is not UTF-8 (`cat` or `git` on a
-  /// binary) is still output, not an error.
-  String get text => utf8.decode(_kept.takeBytes(), allowMalformed: true);
+  /// Everything kept, once the channel is done with.
+  Uint8List get bytes => _kept.takeBytes();
 
   void _keep(List<int> bytes) {
     if (bytes.isEmpty) return;

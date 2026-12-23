@@ -51,6 +51,7 @@ void main() {
     final groups = <int>{};
     final running = exec().start(
       ['/bin/sh', '-c', 'sleep 30 & echo ready; wait'],
+      stdoutAs: StdoutAs.text,
       taps: ExecTaps(
         onProcess: (pid, _, _) {
           groups.add(pid);
@@ -73,7 +74,7 @@ void main() {
   test('a kill before it starts means it never starts', () async {
     var started = false;
     final running = exec(onStarted: (_, _) => started = true)
-        .start(['echo', 'hi'], taps: ExecTaps.none);
+        .start(['echo', 'hi'], stdoutAs: StdoutAs.text, taps: ExecTaps.none);
     await running.kill();
     expect(
       await running.result,
@@ -97,7 +98,7 @@ void main() {
         return approval.future;
       },
       onStarted: (_, _) => started = true,
-    ).start(['echo', 'hi'], taps: ExecTaps.none);
+    ).start(['echo', 'hi'], stdoutAs: StdoutAs.text, taps: ExecTaps.none);
     await asked.future;
     final killed = running.kill();
     approval.complete(true);
@@ -110,15 +111,20 @@ void main() {
   // the group's id reaches nothing: the process itself has to be killed too.
   test('a kill the moment it is started still kills it', () async {
     for (var round = 0; round < 20; round++) {
-      late Running running;
+      late Running<String> running;
       int? leader;
-      running = exec(
-        onStarted: (pid, _) {
-          leader = pid;
-          cleanUpGroup(pid);
-          unawaited(running.kill());
-        },
-      ).start(['/bin/sh', '-c', 'sleep 30 & wait'], taps: ExecTaps.none);
+      running =
+          exec(
+            onStarted: (pid, _) {
+              leader = pid;
+              cleanUpGroup(pid);
+              unawaited(running.kill());
+            },
+          ).start(
+            ['/bin/sh', '-c', 'sleep 30 & wait'],
+            stdoutAs: StdoutAs.text,
+            taps: ExecTaps.none,
+          );
       final r = startedResult(
         await soon(running.result, 'the run outlived a kill at its start'),
       );
@@ -128,7 +134,11 @@ void main() {
   });
 
   test('a kill once it has ended changes nothing', () async {
-    final running = exec().start(['echo', 'hi'], taps: ExecTaps.none);
+    final running = exec().start(
+      ['echo', 'hi'],
+      stdoutAs: StdoutAs.text,
+      taps: ExecTaps.none,
+    );
     final r = startedResult(await running.result);
     await running.kill();
     expect(identical(startedResult(await running.result), r), isTrue);
@@ -137,11 +147,11 @@ void main() {
   });
 
   test('a second kill does no more than the first', () async {
-    final running = exec().start([
-      '/bin/sh',
-      '-c',
-      'echo ready; sleep 30',
-    ], taps: ExecTaps(onProcess: (pid, _, _) => cleanUpGroup(pid)));
+    final running = exec().start(
+      ['/bin/sh', '-c', 'echo ready; sleep 30'],
+      stdoutAs: StdoutAs.text,
+      taps: ExecTaps(onProcess: (pid, _, _) => cleanUpGroup(pid)),
+    );
     await running.stdout.transform(const LineSplitter()).first;
     await soon(Future.wait([running.kill(), running.kill()]), 'not killed');
     await running.kill();
@@ -156,15 +166,20 @@ void main() {
   // command's own exit code stands: it was not killed.
   test('a kill after it exits, while what it left holds its pipes, kills '
       'that and keeps its exit code', () async {
-    late Running running;
+    late Running<String> running;
     int? leader;
-    running = exec(
-      onStarted: (pid, _) {
-        leader = pid;
-        cleanUpGroup(pid);
-      },
-      onExited: (_) => unawaited(running.kill()),
-    ).start(['/bin/sh', '-c', 'sleep 30 & exit 3'], taps: ExecTaps.none);
+    running =
+        exec(
+          onStarted: (pid, _) {
+            leader = pid;
+            cleanUpGroup(pid);
+          },
+          onExited: (_) => unawaited(running.kill()),
+        ).start(
+          ['/bin/sh', '-c', 'sleep 30 & exit 3'],
+          stdoutAs: StdoutAs.text,
+          taps: ExecTaps.none,
+        );
     final r = startedResult(
       await soon(running.result, 'the grandchild outlived the kill'),
     );
