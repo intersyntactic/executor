@@ -42,11 +42,11 @@ void main() {
           consent: (_) async => true,
           timeout: timeout,
           startTimer: timers.call,
-        ).start([
-          '/bin/sh',
-          '-c',
-          script,
-        ], taps: ExecTaps(onProcess: (pid, _, _) => leader ??= pid));
+        ).start(
+          ['/bin/sh', '-c', script],
+          stdoutAs: StdoutAs.text,
+          taps: ExecTaps(onProcess: (pid, _, _) => leader ??= pid),
+        );
     unawaited(running.stderr.drain<void>());
     await running.stdout.transform(const LineSplitter()).first;
     if (onRequest) {

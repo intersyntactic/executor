@@ -39,10 +39,8 @@ void main() {
 
   // Runs [script] under `sh -c` with [limit], and returns what the streams
   // carried, the result, and the command's group.
-  Future<({String out, String err, ExecResult result, int group})> limited(
-    String script,
-    int limit,
-  ) async {
+  Future<({String out, String err, ExecResult<String> result, int group})>
+  limited(String script, int limit) async {
     int? group;
     final running =
         exec(
@@ -53,6 +51,7 @@ void main() {
         ).start(
           ['/bin/sh', '-c', script],
           maxOutputBytes: limit,
+          stdoutAs: StdoutAs.text,
           taps: ExecTaps.none,
         );
     final out = running.stdout.join();
@@ -167,7 +166,12 @@ void main() {
 
   test('a negative limit is refused before anything runs', () {
     expect(
-      () => exec().start(['true'], maxOutputBytes: -1, taps: ExecTaps.none),
+      () => exec().start(
+        ['true'],
+        maxOutputBytes: -1,
+        stdoutAs: StdoutAs.text,
+        taps: ExecTaps.none,
+      ),
       throwsRangeError,
     );
   });

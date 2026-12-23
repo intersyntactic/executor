@@ -33,7 +33,7 @@ void main() {
         approvedBy.complete(request.argv);
         return true;
       },
-    ).start(argv, taps: ExecTaps.none);
+    ).start(argv, stdoutAs: StdoutAs.text, taps: ExecTaps.none);
     final r = startedResult(await running.result);
     expect(r.stdout.trim(), 'approved');
     expect(await approvedBy.future, ['/bin/echo', 'approved']);
@@ -44,12 +44,16 @@ void main() {
     'two chunks comes through whole, and the last line needs no newline',
     () async {
       // The emoji is split across two writes, with a pause between them.
-      final running = exec().start([
-        '/bin/sh',
-        '-c',
-        r"printf 'a\n\n\360\237'; sleep 0.3; printf '\230\200 b\r';"
-            r" printf 'oops' >&2; printf 'Password: '",
-      ], taps: ExecTaps.none);
+      final running = exec().start(
+        [
+          '/bin/sh',
+          '-c',
+          r"printf 'a\n\n\360\237'; sleep 0.3; printf '\230\200 b\r';"
+              r" printf 'oops' >&2; printf 'Password: '",
+        ],
+        stdoutAs: StdoutAs.text,
+        taps: ExecTaps.none,
+      );
       final outLines = running.stdout.transform(const LineSplitter()).toList();
       final errLines = running.stderr.transform(const LineSplitter()).toList();
       final r = startedResult(await running.result);
@@ -61,14 +65,19 @@ void main() {
   );
 
   test('a run nobody listens to still finishes', () async {
-    final running = exec().start(['echo', 'hi'], taps: ExecTaps.none);
+    final running = exec().start(
+      ['echo', 'hi'],
+      stdoutAs: StdoutAs.text,
+      taps: ExecTaps.none,
+    );
     expect(startedResult(await running.result).stdout, 'hi\n');
   });
 
   test('input is sent to the command, then stdin is closed', () async {
     final running = exec().start(
       ['/bin/sh', '-c', 'cat; echo end'],
-      input: 'line 1\nline 2\n',
+      input: const TextInput('line 1\nline 2\n'),
+      stdoutAs: StdoutAs.text,
       taps: ExecTaps.none,
     );
     final r = startedResult(await running.result);
@@ -93,8 +102,12 @@ void main() {
       ConsentGate? consent,
       RelativePath workingSubdir = RelativePath.root,
     }) async {
-      final running = exec(consent: consent)
-          .start(argv, workingSubdir: workingSubdir, taps: ExecTaps.none);
+      final running = exec(consent: consent).start(
+        argv,
+        workingSubdir: workingSubdir,
+        stdoutAs: StdoutAs.text,
+        taps: ExecTaps.none,
+      );
       expect(await running.stdout.toList(), isEmpty);
       expect(await running.stderr.toList(), isEmpty);
       return switch (await running.result) {

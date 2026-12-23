@@ -1,3 +1,24 @@
+## 0.7.0
+
+Breaking: `start` carries bytes in and out, for a program that reads or
+writes a file that isn't text (a .docx is a zip).
+
+- `start`'s `String? input` is a `CommandInput`: `NoInput()` (the default),
+  `TextInput(text)`, sent as UTF-8 as before, or `ByteInput(bytes)`, sent
+  as they are. The bytes are copied when the run is asked for, so what is
+  sent is what was given then.
+- `start` takes a required `stdoutAs`: `StdoutAs.text`, decoded as before,
+  or `StdoutAs.bytes`, not decoded at all. Its type runs through:
+  `Running<O>.stdout` is a `Stream<O>`, `result` an `ExecStart<O>`, and
+  `ExecResult<O>.stdout` an `O`, a `String` or a `Uint8List`. stderr is
+  always text.
+- `maxOutputBytes` cuts stdout read as bytes at exactly the limit; text is
+  still cut back to where a character ends. Both are killed for output, and
+  byte output counts as printing for `quiet`, as text does.
+- `forModel` is an extension on `ExecResult<String>`: a result read as
+  bytes has no rendering for the model.
+- `run` and `runWithInput` are unchanged, and return `ExecResult<String>`.
+
 ## 0.6.4
 
 - Finding a program has its own wait, `Executor.findWait` (30 seconds), in

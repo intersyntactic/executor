@@ -14,6 +14,7 @@ Future<void> main(List<String> argv) async {
         timeout: const Duration(minutes: 5),
       ).start(
         argv,
+        stdoutAs: StdoutAs.text,
         taps: ExecTaps(
           onProcess: (pid, _, ended) {
             if (!ended) stdout.writeln('pid $pid');

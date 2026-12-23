@@ -41,7 +41,7 @@ void main() {
   // returns the result and the command's process group. Everything the
   // command starts inherits its stdout, and the drain wait is never passed,
   // so a run that returns at all had nothing left holding its pipes.
-  Future<(ExecResult, int)> timeOut(String script) async {
+  Future<(ExecResult<String>, int)> timeOut(String script) async {
     final ready = Completer<void>();
     int? leader;
     // A survivor is still in the group: this ends one the kill missed.
